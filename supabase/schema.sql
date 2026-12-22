@@ -143,3 +143,218 @@ begin
   begin execute 'alter publication supabase_realtime add table public.profiles';         exception when duplicate_object then null; end;
   begin execute 'alter publication supabase_realtime add table public.deletions';        exception when duplicate_object then null; end;
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- AI Agent Read-Only Access — personal access tokens + read-only RPC
+-- ---------------------------------------------------------------------------
+-- Tokens are generated client-side (`stride_<random>`) and stored only as
+-- lowercase hex SHA-256 hashes. Authenticated users manage their own tokens
+-- via RLS; AI agents read data exclusively through `agent_read_data(...)`
+-- (either directly over PostgREST or via the `agent-api` Edge Function for
+-- Remote MCP + Bearer REST).
+
+create table if not exists public.agent_tokens (
+  id           uuid primary key default gen_random_uuid(),
+  user_id      uuid not null references auth.users (id) on delete cascade,
+  name         text not null,
+  token_prefix text not null,
+  token_hash   text not null unique,
+  created_at   bigint not null,
+  last_used_at bigint,
+  revoked_at   bigint
+);
+
+create index if not exists agent_tokens_user_idx
+  on public.agent_tokens (user_id, created_at desc);
+
+alter table public.agent_tokens enable row level security;
+
+drop policy if exists agent_tokens_owner on public.agent_tokens;
+create policy agent_tokens_owner on public.agent_tokens
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- Internal helper: validates a raw bearer token against its SHA-256 hash,
+-- stamps `last_used_at`, and returns the owning `user_id`. Not directly
+-- callable by clients.
+create or replace function public._resolve_agent_token(p_token text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_catalog
+as $$
+declare
+  v_hash   text;
+  v_row    record;
+  v_now_ms bigint;
+begin
+  if p_token is null or length(trim(p_token)) < 16 then
+    raise exception 'Invalid or revoked agent token' using errcode = '28000';
+  end if;
+
+  v_hash := encode(sha256(convert_to(trim(p_token), 'UTF8')), 'hex');
+
+  select id, user_id
+    into v_row
+    from public.agent_tokens
+   where token_hash = v_hash
+     and revoked_at is null
+   limit 1;
+
+  if not found then
+    raise exception 'Invalid or revoked agent token' using errcode = '28000';
+  end if;
+
+  v_now_ms := (extract(epoch from now()) * 1000)::bigint;
+  update public.agent_tokens
+     set last_used_at = v_now_ms
+   where id = v_row.id;
+
+  return v_row.user_id;
+end;
+$$;
+
+revoke all on function public._resolve_agent_token(text) from public, anon, authenticated;
+
+-- Read-only RPC returning the token owner's synced STRIDE data.
+-- Callable directly via PostgREST (`POST /rest/v1/rpc/agent_read_data`) or
+-- through the `agent-api` Supabase Edge Function (Remote MCP + REST).
+create or replace function public.agent_read_data(
+  p_token     text,
+  p_sections  text[]  default null,
+  p_since     bigint  default null,
+  p_date_from text    default null,
+  p_date_to   text    default null,
+  p_limit     integer default 200
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_catalog
+as $$
+declare
+  v_user_id uuid;
+  v_all     boolean;
+  v_lim     integer;
+  v_result  jsonb := jsonb_build_object(
+    'schemaVersion', 1,
+    'readOnly', true,
+    'generatedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+  );
+  v_val     jsonb;
+begin
+  v_user_id := public._resolve_agent_token(p_token);
+  v_all := p_sections is null or array_length(p_sections, 1) is null;
+  v_lim := greatest(1, least(coalesce(p_limit, 200), 1000));
+
+  if v_all or 'profile' = any(p_sections) then
+    select data into v_val
+      from public.profiles
+     where user_id = v_user_id;
+    v_result := v_result || jsonb_build_object('profile', coalesce(v_val, 'null'::jsonb));
+  end if;
+
+  if v_all or 'workouts' = any(p_sections) then
+    select coalesce(jsonb_agg(sub.data order by sub.sort_ts desc), '[]'::jsonb)
+      into v_val
+      from (
+        select data, coalesce((data->>'startedAt')::bigint, updated_at) as sort_ts
+          from public.workouts
+         where user_id = v_user_id
+           and (p_since is null or coalesce((data->>'startedAt')::bigint, updated_at) >= p_since)
+           and (
+             p_date_from is null
+             or to_char(
+                  to_timestamp(coalesce((data->>'startedAt')::bigint, updated_at) / 1000.0) at time zone 'UTC',
+                  'YYYY-MM-DD'
+                ) >= p_date_from
+           )
+           and (
+             p_date_to is null
+             or to_char(
+                  to_timestamp(coalesce((data->>'startedAt')::bigint, updated_at) / 1000.0) at time zone 'UTC',
+                  'YYYY-MM-DD'
+                ) <= p_date_to
+           )
+         order by sort_ts desc
+         limit v_lim
+      ) sub;
+    v_result := v_result || jsonb_build_object('workouts', v_val);
+  end if;
+
+  if v_all or 'programs' = any(p_sections) then
+    select coalesce(jsonb_agg(data order by updated_at desc), '[]'::jsonb)
+      into v_val
+      from public.programs
+     where user_id = v_user_id;
+    v_result := v_result || jsonb_build_object('programs', v_val);
+  end if;
+
+  if v_all or 'custom_exercises' = any(p_sections) then
+    select coalesce(jsonb_agg(data order by updated_at desc), '[]'::jsonb)
+      into v_val
+      from public.custom_exercises
+     where user_id = v_user_id;
+    v_result := v_result || jsonb_build_object('custom_exercises', v_val);
+  end if;
+
+  if v_all or 'plans' = any(p_sections) then
+    select coalesce(jsonb_agg(data order by updated_at desc), '[]'::jsonb)
+      into v_val
+      from public.plans
+     where user_id = v_user_id;
+    v_result := v_result || jsonb_build_object('plans', v_val);
+  end if;
+
+  if v_all or 'food_logs' = any(p_sections) then
+    select coalesce(jsonb_agg(sub.data order by sub.log_date desc, sub.logged_at desc), '[]'::jsonb)
+      into v_val
+      from (
+        select data,
+               coalesce(data->>'date', '') as log_date,
+               coalesce((data->>'loggedAt')::bigint, updated_at) as logged_at
+          from public.food_logs
+         where user_id = v_user_id
+           and (p_since is null or coalesce((data->>'loggedAt')::bigint, updated_at) >= p_since)
+           and (p_date_from is null or coalesce(data->>'date', '') >= p_date_from)
+           and (p_date_to is null or coalesce(data->>'date', '') <= p_date_to)
+         order by log_date desc, logged_at desc
+         limit v_lim
+      ) sub;
+    v_result := v_result || jsonb_build_object('food_logs', v_val);
+  end if;
+
+  if v_all or 'foods' = any(p_sections) then
+    select coalesce(jsonb_agg(data order by updated_at desc), '[]'::jsonb)
+      into v_val
+      from public.foods
+     where user_id = v_user_id;
+    v_result := v_result || jsonb_build_object('foods', v_val);
+  end if;
+
+  if v_all or 'water_logs' = any(p_sections) then
+    select coalesce(jsonb_agg(sub.data order by sub.log_date desc, sub.logged_at desc), '[]'::jsonb)
+      into v_val
+      from (
+        select data,
+               coalesce(data->>'date', '') as log_date,
+               coalesce((data->>'loggedAt')::bigint, updated_at) as logged_at
+          from public.water_logs
+         where user_id = v_user_id
+           and (p_since is null or coalesce((data->>'loggedAt')::bigint, updated_at) >= p_since)
+           and (p_date_from is null or coalesce(data->>'date', '') >= p_date_from)
+           and (p_date_to is null or coalesce(data->>'date', '') <= p_date_to)
+         order by log_date desc, logged_at desc
+         limit v_lim
+      ) sub;
+    v_result := v_result || jsonb_build_object('water_logs', v_val);
+  end if;
+
+  return v_result;
+end;
+$$;
+
+revoke all on function public.agent_read_data(text, text[], bigint, text, text, integer) from public;
+grant execute on function public.agent_read_data(text, text[], bigint, text, text, integer) to anon, authenticated;
+

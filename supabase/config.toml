@@ -1,0 +1,7 @@
+# Supabase CLI configuration for optional STRIDE Edge Functions.
+# `agent-api` authenticates callers using hashed STRIDE personal access tokens
+# (`Authorization: Bearer stride_...`) inside `public.agent_read_data`, so
+# Supabase's default JWT gateway check is disabled for this function.
+
+[functions.agent-api]
+verify_jwt = false

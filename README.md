@@ -168,6 +168,45 @@ running the schema, the Cloud Sync panel tells you the tables are missing.
 workout/program) level, not field-by-field; the seeded exercise library is
 identical for everyone and isn't synced (only your custom exercises are).
 
+## AI Agent Access (read-only, requires Cloud Sync account)
+
+Signed-in users can generate revocable **read-only personal access tokens** in
+**Profile → AI Agent Access** so external AI agents (Claude, ChatGPT, Cursor,
+Antigravity, or custom scripts) can read their synced workouts, estimated 1RMs,
+programs, plans, food journal, and hydration logs.
+
+- **Strictly read-only** — tokens resolve through a Postgres `SECURITY DEFINER`
+  RPC (`public.agent_read_data`) that only reads the token owner's rows and
+  updates `last_used_at`. Agents can never modify or delete data.
+- **Hashed at rest** — raw tokens (`stride_<random>`) are shown once at
+  creation and stored only as SHA-256 hashes in `public.agent_tokens`. Revoke
+  any token instantly from Profile.
+- **Two ways to connect**:
+  1. **Direct SQL RPC (zero extra deploy)** — works immediately once
+     [`supabase/schema.sql`](supabase/schema.sql) is applied:
+     ```bash
+     curl -X POST "https://<project>.supabase.co/rest/v1/rpc/agent_read_data" \
+       -H "apikey: <VITE_SUPABASE_ANON_KEY>" \
+       -H "Content-Type: application/json" \
+       -d '{"p_token":"stride_<your_token>","p_limit":50}'
+     ```
+  2. **Remote MCP Server + Clean Bearer REST API (Supabase Edge Function)** —
+     deploy [`supabase/functions/agent-api`](supabase/functions/agent-api/index.ts)
+     once to get native **MCP over Streamable HTTP** (`/functions/v1/agent-api/mcp`),
+     clean `Authorization: Bearer stride_...` JSON endpoints (`/overview`,
+     `/profile`, `/workouts`, `/exercises`, `/nutrition`, `/hydration`,
+     `/programs`, `/export`), and an OpenAPI 3.1 spec (`/openapi.json`) for
+     Custom GPT Actions:
+     ```bash
+     supabase functions deploy agent-api --no-verify-jwt
+     ```
+     (`supabase/config.toml` also sets `verify_jwt = false` for `agent-api`.)
+     No service-role key is needed — the Edge Function calls `agent_read_data`
+     using Supabase's built-in `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+
+Profile's **Connection Guide** generates ready-to-paste MCP JSON and `curl`
+snippets pre-filled with your project's URLs.
+
 ## Backup & Restore (no account needed)
 
 **Profile → Export All Data** writes a dated JSON file holding your profile,

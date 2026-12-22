@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { AccountPanel } from '@/components/AccountPanel';
+import { AgentAccessPanel } from '@/components/AgentAccessPanel';
 import { HeightField } from '@/components/HeightField';
 import { PageTitle } from '@/components/common';
 import { Chip, Field, HudButton, HudInput, HudPanel } from '@/components/hud';
@@ -92,6 +93,7 @@ export function ProfilePage() {
       <PageTitle title="Profile & Settings" sub="Used for units, timers, and strength standards." />
 
       <AccountPanel />
+      <AgentAccessPanel />
 
       <HudPanel className="mb-4 p-5" label="THEME" bracketColor="var(--violet)">
         <p className="mb-3 text-[12px] text-[var(--ink-dim)]">Skin the whole app.</p>
