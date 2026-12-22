@@ -26,14 +26,17 @@
     box-sizing: border-box;
   }
   html,
-  body,
+  body {
+    min-height: 100%;
+  }
   #root {
-    height: 100%;
+    min-height: 100dvh;
   }
   html {
-    /* Lock the page against rubber-band / overscroll so nothing scrolls above
-       the top banner and the header stays put. */
-    overscroll-behavior: none;
+    /* Prevent horizontal bounce without creating a body scroll container that
+       strands position:fixed banners on iOS Safari / Android Chrome. */
+    overscroll-behavior-y: none;
+    overflow-x: clip;
   }
   body {
     margin: 0;
@@ -41,9 +44,8 @@
     color: var(--ink);
     font-family: var(--font-body);
     -webkit-font-smoothing: antialiased;
-    overflow-x: hidden;
-    overscroll-behavior: none;
-    background-attachment: fixed;
+    overflow-x: clip;
+    overscroll-behavior-y: none;
     transition:
       background 0.3s ease,
       color 0.3s ease;
@@ -82,9 +84,17 @@
   button {
     font-family: inherit;
   }
+  input,
+  select,
+  textarea {
+    scroll-margin-top: 84px;
+    scroll-margin-bottom: 84px;
+  }
 }
 
-/* Compact numeric input cell used in the set logger */
+/* Compact numeric input cell used in the set logger.
+   16px on mobile prevents iOS Safari from auto-zooming on focus, which shifts
+   the visual viewport and strands fixed bottom banners mid-screen. */
 .cell {
   font-family: var(--font-mono);
   width: 100%;
@@ -93,13 +103,20 @@
   border-radius: 3px;
   border: 1px solid var(--line);
   background: rgba(5, 9, 20, 0.5);
-  padding: 0 3px;
-  font-size: 13px;
-  letter-spacing: -0.02em;
+  padding: 0 2px;
+  font-size: 16px;
+  letter-spacing: -0.04em;
   color: var(--ink);
   text-align: center;
   outline: none;
   font-variant-numeric: tabular-nums;
+}
+@media (min-width: 640px) {
+  .cell {
+    padding: 0 3px;
+    font-size: 13px;
+    letter-spacing: -0.02em;
+  }
 }
 .cell:focus {
   border-color: var(--cyan);

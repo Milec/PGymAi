@@ -17,6 +17,7 @@ import {
 import { useExercises } from '@/hooks/useLive';
 import type { Exercise } from '@/db/types';
 import { hasStandard } from '@/data/strengthStandards';
+import { filterExercises } from '@/lib/exerciseSearch';
 
 export function LibraryPage() {
   const exercises = useExercises();
@@ -27,18 +28,10 @@ export function LibraryPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [prFor, setPrFor] = useState<Exercise | null>(null);
 
-  const filtered = useMemo(() => {
-    const query = q.trim().toLowerCase();
-    return exercises
-      .filter((e) => (query ? e.name.toLowerCase().includes(query) : true))
-      .filter((e) =>
-        muscle === 'all'
-          ? true
-          : e.primaryMuscles.includes(muscle) || e.secondaryMuscles.includes(muscle),
-      )
-      .filter((e) => (equip === 'all' ? true : e.equipment === equip))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [exercises, q, muscle, equip]);
+  const filtered = useMemo(
+    () => filterExercises(exercises, { query: q, muscle, equipment: equip }),
+    [exercises, q, muscle, equip],
+  );
 
   return (
     <div>
@@ -52,14 +45,31 @@ export function LibraryPage() {
         }
       />
 
-      <HudPanel className="mb-4 p-4">
-        <HudInput
-          placeholder="Search exercises…"
-          aria-label="Search exercises"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+      <HudPanel className="mb-4 p-3 sm:p-4">
+        <div className="relative">
+          <HudInput
+            placeholder="Search exercises…"
+            aria-label="Search exercises"
+            enterKeyHint="search"
+            className={q ? 'pr-9' : ''}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+          />
+          {q && (
+            <button
+              type="button"
+              onClick={() => setQ('')}
+              aria-label="Clear search"
+              className="mono absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-faint)] hover:text-[var(--cyan)]"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+        <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-1">
           <Chip active={muscle === 'all'} onClick={() => setMuscle('all')}>
             All Muscles
           </Chip>
@@ -69,7 +79,7 @@ export function LibraryPage() {
             </Chip>
           ))}
         </div>
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+        <div className="mt-1.5 flex gap-1.5 overflow-x-auto pb-1">
           <Chip active={equip === 'all'} onClick={() => setEquip('all')} color="var(--violet)">
             All Gear
           </Chip>

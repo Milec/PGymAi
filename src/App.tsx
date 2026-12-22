@@ -19,6 +19,7 @@ import {
 } from '@/components/icons';
 import { WorkoutTimerBadge } from '@/components/WorkoutTimerBadge';
 import { DockedRestTimer, RestAlarm } from '@/components/RestTimer';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { flushPendingPushes } from '@/sync/local';
 import { useAppStore } from '@/store/useAppStore';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -255,6 +256,7 @@ export default function App() {
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const { keyboardOpen } = useVisualViewport();
 
   useEffect(() => {
     // Seed + load local data first, then bring up auth/sync (which reads the DB).
@@ -282,7 +284,7 @@ export default function App() {
     return (
       <>
         <AuroraBg />
-        <div className="flex h-full items-center justify-center">
+        <div className="flex min-h-[100dvh] items-center justify-center">
           <span className="font-head animate-pulse tracking-[0.3em] text-[var(--cyan)]">
             INITIALISING…
           </span>
@@ -296,7 +298,7 @@ export default function App() {
       <AuroraBg />
       <Scanlines />
       <RestAlarm />
-      <div className="mx-auto flex min-h-full max-w-6xl flex-col md:flex-row">
+      <div className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col md:flex-row">
         {/* Desktop side rail */}
         <aside className="sticky top-0 z-30 hidden h-screen w-52 shrink-0 flex-col overflow-y-auto border-r border-[var(--line)] px-4 py-6 md:flex">
           <Brand />
@@ -309,17 +311,23 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Mobile header — the rest timer docks in here on scroll */}
-        <header className="sticky top-0 z-30 flex flex-col border-b border-[var(--line)] bg-[rgba(5,7,15,0.7)] px-4 py-3 backdrop-blur-md md:hidden">
-          <div className="flex items-center justify-between">
+        {/* Mobile header — the rest timer overlays cleanly beneath it on scroll */}
+        <header
+          className="sticky top-0 z-30 flex flex-col border-b border-[var(--line)] px-4 pb-3 backdrop-blur-md md:hidden"
+          style={{
+            background: 'var(--chrome-bg)',
+            paddingTop: 'max(12px, env(safe-area-inset-top))',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
             <Brand />
             <WorkoutTimerBadge compact />
           </div>
-          <DockedRestTimer />
+          <DockedRestTimer overlay />
         </header>
 
         {/* Main content */}
-        <main className="min-w-0 flex-1 px-4 pb-28 pt-5 md:px-8 md:pb-10 md:pt-8">
+        <main className="min-w-0 flex-1 px-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))] pt-5 md:px-8 md:pb-10 md:pt-8">
           <RouteErrorBoundary key={location.pathname}>
             <Suspense fallback={<RouteFallback />}>
               <Routes>
@@ -342,16 +350,29 @@ export default function App() {
       {/* Mobile slide-in menu */}
       <NavDrawer open={drawerOpen} onClose={closeDrawer} />
 
-      {/* Mobile bottom tab bar: core destinations + the side menu */}
+      {/* Mobile bottom tab bar: core destinations + the side menu.
+          Promoted to its own GPU layer so mobile Safari/Chrome never strands it
+          mid-viewport during momentum scroll, and retracted while the soft
+          keyboard is open so it never floats above the keyboard. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around border-t border-[var(--line)] bg-[rgba(5,7,15,0.82)] px-1 py-1.5 backdrop-blur-lg md:hidden"
-        style={{ paddingBottom: 'max(6px, env(safe-area-inset-bottom))' }}
+        aria-label="Primary navigation"
+        aria-hidden={keyboardOpen}
+        className={`fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around border-t border-[var(--line)] px-1 py-1.5 backdrop-blur-lg transition-transform duration-150 md:hidden ${
+          keyboardOpen ? 'pointer-events-none invisible' : ''
+        }`}
+        style={{
+          background: 'var(--chrome-bg)',
+          paddingBottom: 'max(6px, env(safe-area-inset-bottom))',
+          transform: keyboardOpen ? 'translate3d(0, 100%, 0)' : 'translate3d(0, 0, 0)',
+          willChange: 'transform',
+        }}
       >
         {MOBILE_TABS.map(({ to, short, Icon, end }) => (
           <NavLink
             key={to}
             to={to}
             end={end}
+            tabIndex={keyboardOpen ? -1 : undefined}
             className={({ isActive }) =>
               `flex min-w-0 flex-1 flex-col items-center gap-1 rounded-[3px] py-1.5 transition-colors ${
                 isActive ? 'text-[var(--cyan)]' : 'text-[var(--ink-faint)]'
@@ -371,6 +392,7 @@ export default function App() {
         <button
           onClick={() => setDrawerOpen(true)}
           aria-label="Open menu"
+          tabIndex={keyboardOpen ? -1 : undefined}
           className="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-[3px] py-1.5 text-[var(--ink-faint)] transition-colors"
         >
           <IconMenu size={20} />

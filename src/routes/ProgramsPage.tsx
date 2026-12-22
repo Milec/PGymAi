@@ -381,7 +381,7 @@ function ImportModal({
           value={text}
           onChange={(e) => validate(e.target.value)}
           placeholder='Paste program JSON here… (see DECISIONS.md §4 for the schema)'
-          className="mono h-56 w-full resize-none rounded-[3px] border border-[var(--line-strong)] bg-[rgba(5,9,20,0.6)] p-3 text-[12px] text-[var(--ink)] outline-none focus:border-[var(--cyan)]"
+          className="mono h-56 w-full resize-none rounded-[3px] border border-[var(--line-strong)] bg-[rgba(5,9,20,0.6)] p-3 text-[16px] text-[var(--ink)] outline-none focus:border-[var(--cyan)] sm:text-[12px]"
         />
         {errors.length > 0 && (
           <div className="chamfer border border-[var(--down)] bg-[rgba(255,90,114,0.08)] p-3">

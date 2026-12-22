@@ -191,3 +191,65 @@ test('auto macro targets follow a bodyweight change', async ({ page }) => {
   const kcalAt80 = await page.getByText(/\/\s*\d+\s*kcal/).first().innerText();
   expect(kcalAt80).not.toBe(kcalAt90);
 });
+
+test('mobile workout scrolling keeps bottom banner anchored and header height stable', async ({ page }) => {
+  await freshApp(page);
+  await page.setViewportSize({ width: 393, height: 852 });
+
+  await page.goto('/#/workout');
+  await page.getByRole('button', { name: /start freestyle/i }).click();
+
+  // Add several exercises so the lift screen is tall enough to scroll past the rest timer.
+  for (const name of ['Back Squat', 'Bench Press', 'Dumbbell Romanian Deadlift', 'Pendulum Squat']) {
+    await page.getByRole('button', { name: /add exercise/i }).click();
+    await page.getByPlaceholder('Search…').fill(name);
+    await page.getByRole('button', { name: new RegExp(`^${name}`) }).first().click();
+  }
+
+  // Start the rest timer so it docks when scrolled past.
+  await page.getByRole('button', { name: '2:00' }).click();
+
+  const headerBefore = await page.locator('header').boundingBox();
+  const navBefore = await page.getByRole('navigation', { name: 'Primary navigation' }).boundingBox();
+  expect(navBefore).toBeTruthy();
+  expect(Math.abs(navBefore!.y + navBefore!.height - 852)).toBeLessThanOrEqual(2);
+
+  // Scroll down past the inline rest timer so the docked banner appears.
+  await page.evaluate(() => window.scrollTo(0, 600));
+  await page.waitForTimeout(150);
+
+  const headerAfter = await page.locator('header').boundingBox();
+  const navAfter = await page.getByRole('navigation', { name: 'Primary navigation' }).boundingBox();
+  // Docking renders as an overlay beneath the header, so the header's own in-flow
+  // box stays the same height (no scroll-position feedback jump).
+  expect(headerAfter!.height).toBeCloseTo(headerBefore!.height, 1);
+  // Bottom banner stays flush with the bottom of the viewport while scrolled.
+  expect(Math.abs(navAfter!.y + navAfter!.height - 852)).toBeLessThanOrEqual(2);
+
+  // No horizontal overflow on mobile.
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('mobile exercise search stays unobstructed in a short viewport above the keyboard', async ({ page }) => {
+  await freshApp(page);
+  // Simulate a phone whose unobstructed area above the virtual keyboard is 440px tall.
+  await page.setViewportSize({ width: 393, height: 440 });
+
+  await page.goto('/#/workout');
+  await page.getByRole('button', { name: /start freestyle/i }).click();
+  await page.getByRole('button', { name: /add exercise/i }).click();
+
+  await page.getByPlaceholder('Search…').fill('rdl');
+  const firstResult = page.getByRole('button', { name: /Romanian Deadlift/i }).first();
+  await expect(firstResult).toBeVisible();
+
+  const box = await firstResult.boundingBox();
+  expect(box).toBeTruthy();
+  // The first search result must lie completely within the 440px unobstructed viewport.
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(440);
+});
+

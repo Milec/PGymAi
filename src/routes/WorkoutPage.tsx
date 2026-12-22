@@ -113,14 +113,14 @@ function ActiveSession() {
     <div>
       <PageTitle title={active.title} sub={active.programId ? 'Program session' : 'Freestyle session'} />
 
-      <div className="mb-4 grid grid-cols-3 gap-3">
-        <HudPanel className="min-w-0 p-3" glow>
+      <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-3">
+        <HudPanel className="min-w-0 p-2.5 sm:p-3" glow>
           <Readout label="Duration" value={formatDuration(elapsed)} size="md" flash={false} color="var(--cyan)" />
         </HudPanel>
-        <HudPanel className="min-w-0 p-3">
+        <HudPanel className="min-w-0 p-2.5 sm:p-3">
           <Readout label="Sets Done" value={totalSets} size="md" color="var(--violet)" />
         </HudPanel>
-        <HudPanel className="min-w-0 p-3">
+        <HudPanel className="min-w-0 p-2.5 sm:p-3">
           <Readout
             label="Volume"
             value={Math.round(fromKg(totalVolume, profile.units)).toLocaleString()}
@@ -211,11 +211,11 @@ function ExerciseCard({ entry }: { entry: WorkoutEntry }) {
   // With a 1RM, add a per-set % column (weight ↔ % auto-fill each other).
   const gridCols =
     oneRmKg > 0
-      ? 'grid-cols-[18px_1.15fr_44px_0.85fr_36px_34px_22px]'
-      : 'grid-cols-[24px_1fr_1fr_46px_40px_26px]';
+      ? 'grid-cols-[16px_minmax(0,1.25fr)_48px_minmax(0,0.85fr)_42px_36px_24px] sm:grid-cols-[18px_1.15fr_44px_0.85fr_36px_34px_22px]'
+      : 'grid-cols-[20px_minmax(0,1.1fr)_minmax(0,0.9fr)_46px_38px_26px] sm:grid-cols-[24px_1fr_1fr_46px_40px_26px]';
 
   return (
-    <HudPanel className="p-4" label={ex?.equipment.toUpperCase()}>
+    <HudPanel className="p-3 sm:p-4" label={ex?.equipment.toUpperCase()}>
       <div className={`flex items-start justify-between gap-2 ${collapsed ? '' : 'mb-3'}`}>
         <button
           onClick={() => toggleEntryCollapsed(entry.id)}
@@ -312,7 +312,7 @@ function ExerciseCard({ entry }: { entry: WorkoutEntry }) {
       />
 
       {/* header row */}
-      <div className={`mono grid ${gridCols} gap-2 px-1 pb-1 text-[9px] uppercase tracking-wider text-[var(--ink-faint)]`}>
+      <div className={`mono grid ${gridCols} gap-1 px-0.5 pb-1 text-[9px] uppercase tracking-wider text-[var(--ink-faint)] sm:gap-2 sm:px-1`}>
         <span>#</span>
         <span>{profile.units}</span>
         {oneRmKg > 0 && <span>%</span>}
@@ -339,7 +339,7 @@ function ExerciseCard({ entry }: { entry: WorkoutEntry }) {
         onChange={(e) => setEntryNotes(entry.id, e.target.value)}
         placeholder="Notes…"
         aria-label="Exercise notes"
-        className="mono mt-3 w-full rounded-[3px] border border-[var(--line)] bg-transparent px-2 py-1.5 text-[12px] text-[var(--ink-dim)] outline-none focus:border-[var(--cyan)]"
+        className="mono mt-3 w-full rounded-[3px] border border-[var(--line)] bg-transparent px-2 py-1.5 text-[16px] text-[var(--ink-dim)] outline-none focus:border-[var(--cyan)] sm:text-[12px]"
       />
         </>
       )}
@@ -551,7 +551,7 @@ function SetRow({
 
   return (
     <div
-      className={`mono grid ${gridCols} items-center gap-2 rounded-[3px] px-1 py-1 transition-colors`}
+      className={`mono grid ${gridCols} items-center gap-1 rounded-[3px] px-0.5 py-1 transition-colors sm:gap-2 sm:px-1`}
       style={set.completed ? { background: 'rgba(56,247,176,0.08)' } : {}}
     >
       <span className="text-center text-[12px] text-[var(--ink-faint)]">{index}</span>

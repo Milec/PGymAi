@@ -70,6 +70,8 @@ export function AddFoodModal({ open, onClose, date, initialMeal }: Props) {
         open={open && !scanning}
         onClose={onClose}
         title={view === 'quantity' ? 'LOG AMOUNT' : view === 'manual' ? 'CUSTOM FOOD' : 'LOG FOOD'}
+        align={view === 'pick' ? 'top' : 'center'}
+        fillHeight={view === 'pick'}
       >
         {view === 'pick' && (
           <PickView
@@ -194,20 +196,34 @@ function PickView({
     : saved;
 
   return (
-    <div>
-      <div className="flex gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 gap-2">
         <div className="relative flex-1">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-faint)]">
             <IconSearch size={15} />
           </span>
           <HudInput
             autoFocus
-            className="pl-9"
+            enterKeyHint="search"
+            className={query ? 'pl-9 pr-9' : 'pl-9'}
             placeholder="Search foods…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
             aria-label="Search foods"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear food search"
+              className="mono absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-faint)] hover:text-[var(--cyan)]"
+            >
+              ✕
+            </button>
+          )}
         </div>
         <HudButton variant="accent" sheen={false} className="px-3" onClick={onScan} aria-label="Scan barcode">
           <IconScan size={19} />
@@ -215,23 +231,30 @@ function PickView({
       </div>
 
       {lookup === 'busy' && (
-        <p className="mt-3 animate-pulse text-[12px] text-[var(--cyan)]">Looking up barcode…</p>
+        <p className="mt-2 shrink-0 animate-pulse text-[12px] text-[var(--cyan)]">Looking up barcode…</p>
       )}
       {lookup === 'missing' && (
-        <p className="mt-3 text-[12px] text-[var(--amber)]">
+        <p className="mt-2 shrink-0 text-[12px] text-[var(--amber)]">
           That barcode isn't in either catalogue yet — search by name or add it as a custom food.
         </p>
       )}
       {lookup === 'rate' && (
-        <p className="mt-3 text-[12px] text-[var(--amber)]">
+        <p className="mt-2 shrink-0 text-[12px] text-[var(--amber)]">
           The catalogue is busy — wait a few seconds and scan again.
         </p>
       )}
       {lookup === 'error' && (
-        <p className="mt-3 text-[12px] text-[var(--down)]">Barcode lookup failed — check your connection.</p>
+        <p className="mt-2 shrink-0 text-[12px] text-[var(--down)]">Barcode lookup failed — check your connection.</p>
       )}
 
-      <div className="mt-3 max-h-[46vh] space-y-1 overflow-y-auto">
+      <div
+        className="mt-2.5 min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain"
+        onTouchMove={() => {
+          if (document.activeElement instanceof HTMLInputElement) {
+            document.activeElement.blur();
+          }
+        }}
+      >
         {q.length >= 3 ? (
           <>
             {savedMatches.slice(0, 3).map((f) => (
@@ -281,7 +304,7 @@ function PickView({
       </div>
 
       <button
-        className="font-head mt-3 w-full rounded-[3px] border border-dashed border-[var(--line-strong)] px-3 py-2.5 text-[10px] tracking-[0.18em] text-[var(--ink-dim)] transition-colors hover:border-[var(--violet)] hover:text-[var(--violet)]"
+        className="font-head mt-2.5 w-full shrink-0 rounded-[3px] border border-dashed border-[var(--line-strong)] px-3 py-2.5 text-[10px] tracking-[0.18em] text-[var(--ink-dim)] transition-colors hover:border-[var(--violet)] hover:text-[var(--violet)]"
         onClick={onManual}
       >
         + CREATE CUSTOM FOOD

@@ -24,6 +24,7 @@
   /* Panel glass */
   --glass: rgba(14, 26, 48, 0.55);
   --glass-hi: rgba(20, 36, 64, 0.7);
+  --chrome-bg: rgba(5, 7, 15, 0.86);
   --panel-blur: 14px;
 
   /* Glows */

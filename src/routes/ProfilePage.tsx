@@ -203,14 +203,15 @@ export function ProfilePage() {
 
       <HudPanel className="mb-4 p-5" label="TIMERS" bracketColor="var(--amber)">
         <Field label="Default Rest (seconds)" hint="Auto-starts when you complete a set.">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <HudInput
               type="number"
+              inputMode="numeric"
               className="max-w-[120px]"
               value={profile.restDefaultSec}
               onChange={(e) => void updateProfile({ restDefaultSec: Math.max(0, parseInt(e.target.value) || 0) })}
             />
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {[60, 90, 120, 180].map((s) => (
                 <Chip key={s} active={profile.restDefaultSec === s} onClick={() => void updateProfile({ restDefaultSec: s })} color="var(--amber)">
                   {s}s

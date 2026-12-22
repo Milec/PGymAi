@@ -23,8 +23,11 @@ export function Field({
 const inputBase =
   'mono w-full min-h-[42px] rounded-[3px] border border-[var(--line-strong)] bg-[rgba(5,9,20,0.6)] px-3 text-[var(--ink)] outline-none transition-colors focus:border-[var(--cyan)] focus:shadow-[0_0_12px_rgba(56,225,255,0.25)] placeholder:text-[var(--ink-faint)]';
 
-export function HudInput(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`${inputBase} ${props.className ?? ''}`} />;
+export function HudInput({
+  ref,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
+  return <input ref={ref} {...props} className={`${inputBase} ${props.className ?? ''}`} />;
 }
 
 export function HudSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {

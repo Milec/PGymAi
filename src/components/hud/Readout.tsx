@@ -13,9 +13,9 @@ interface Props {
 
 const sizes: Record<NonNullable<Props['size']>, string> = {
   sm: 'text-lg',
-  md: 'text-2xl',
-  lg: 'text-4xl',
-  xl: 'text-6xl',
+  md: 'text-xl sm:text-2xl',
+  lg: 'text-3xl sm:text-4xl',
+  xl: 'text-5xl sm:text-6xl',
 };
 
 /** Instrument-panel numeric readout: mono, tabular, glows green/red on change. */
@@ -39,13 +39,13 @@ export function Readout({ value, label, unit, flash = true, size = 'md', color =
   }, [value, flash]);
 
   return (
-    <div className={`flex flex-col ${className}`}>
+    <div className={`flex min-w-0 flex-col ${className}`}>
       {label && (
-        <span className="font-head text-[10px] tracking-[0.2em] text-[var(--ink-faint)]">
+        <span className="font-head truncate text-[9px] tracking-[0.18em] text-[var(--ink-faint)] sm:text-[10px] sm:tracking-[0.2em]">
           {label}
         </span>
       )}
-      <span className="flex items-baseline gap-1">
+      <span className="flex flex-wrap items-baseline gap-x-1">
         <span
           className={`mono font-semibold leading-none ${sizes[size]} ${dir === 'up' ? 'flash-up' : dir === 'down' ? 'flash-down' : ''}`}
           style={{ color }}

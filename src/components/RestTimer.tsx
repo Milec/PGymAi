@@ -125,8 +125,12 @@ function RestProgress({ remaining }: { remaining: number }) {
  * Condensed rest timer that lives in the top banner. Renders only once the
  * inline timer has scrolled out of view (`restDocked`) and a rest is running,
  * so an active countdown is always in reach.
+ *
+ * On mobile (`overlay`), renders absolutely beneath the sticky header so
+ * docking/undocking never changes the header's in-flow height or shifts the
+ * scroll position mid-gesture.
  */
-export function DockedRestTimer() {
+export function DockedRestTimer({ overlay = false }: { overlay?: boolean } = {}) {
   const restEndsAt = useAppStore((s) => s.restEndsAt);
   const restDocked = useAppStore((s) => s.restDocked);
   const now = useNow();
@@ -135,9 +139,9 @@ export function DockedRestTimer() {
   const active = !!restEndsAt && remaining > 0;
   if (!restDocked || !active) return null;
 
-  return (
+  const pill = (
     <div
-      className="mt-2 flex items-center justify-between gap-3 rounded-[3px] border border-[var(--amber)]/50 px-2.5 py-1.5"
+      className={`${overlay ? '' : 'mt-2 '}flex items-center justify-between gap-3 rounded-[3px] border border-[var(--amber)]/50 px-2.5 py-1.5`}
       style={{ background: 'rgba(255,193,74,0.08)', boxShadow: 'inset 0 0 14px rgba(255,193,74,0.12)' }}
     >
       <div className="flex items-baseline gap-2">
@@ -149,4 +153,17 @@ export function DockedRestTimer() {
       <RestControls active={active} size="sm" />
     </div>
   );
+
+  if (overlay) {
+    return (
+      <div
+        className="absolute inset-x-0 top-full border-b border-[var(--line)] px-4 py-2 backdrop-blur-md"
+        style={{ background: 'var(--chrome-bg)' }}
+      >
+        {pill}
+      </div>
+    );
+  }
+
+  return pill;
 }

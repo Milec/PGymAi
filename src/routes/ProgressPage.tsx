@@ -89,7 +89,7 @@ export function ProgressPage() {
             <HudSelect
               value={formula}
               onChange={(e) => setFormula(e.target.value as E1rmFormula)}
-              className="!min-h-[38px] !w-auto text-[12px]"
+              className="!min-h-[38px] !w-auto text-[16px] sm:text-[12px]"
             >
               <option value="epley">Epley</option>
               <option value="brzycki">Brzycki</option>

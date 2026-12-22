@@ -4,6 +4,8 @@ import { CornerBrackets } from './CornerBrackets';
 interface Props {
   children: ReactNode;
   className?: string;
+  /** Classes for the inner content wrapper (e.g. flex-column scrolling panels). */
+  contentClassName?: string;
   /** Show glowing corner brackets. */
   brackets?: boolean;
   bracketColor?: string;
@@ -23,6 +25,7 @@ interface Props {
 export function HudPanel({
   children,
   className = '',
+  contentClassName = '',
   brackets = true,
   bracketColor,
   label,
@@ -57,7 +60,7 @@ export function HudPanel({
           {label}
         </div>
       )}
-      <div className="relative z-[1]">{children}</div>
+      <div className={`relative z-[1] ${contentClassName}`}>{children}</div>
     </Tag>
   );
 }

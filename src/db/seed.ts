@@ -24,12 +24,18 @@ export function ensureSeeded(): Promise<void> {
   return seedingInFlight;
 }
 
-async function doSeed(): Promise<void> {
-  const count = await db.exercises.count();
-  if (count === 0) {
-    // bulkPut is idempotent — if a concurrent run raced us it won't throw.
-    await db.exercises.bulkPut(SEED_EXERCISES);
+/** Backfill any missing built-in exercises without disturbing existing or custom entries. */
+export async function syncSeedExercises(): Promise<number> {
+  const existingKeys = new Set(await db.exercises.toCollection().primaryKeys());
+  const missing = SEED_EXERCISES.filter((ex) => !existingKeys.has(ex.id));
+  if (missing.length > 0) {
+    await db.exercises.bulkPut(missing);
   }
+  return missing.length;
+}
+
+async function doSeed(): Promise<void> {
+  await syncSeedExercises();
   const profile = await db.profile.get('me');
   if (!profile) {
     await db.profile.put(DEFAULT_PROFILE);
