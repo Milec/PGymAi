@@ -358,3 +358,64 @@ $$;
 revoke all on function public.agent_read_data(text, text[], bigint, text, text, integer) from public;
 grant execute on function public.agent_read_data(text, text[], bigint, text, text, integer) to anon, authenticated;
 
+-- Non-destructive write RPC allowing AI agents to create or update records in
+-- approved training & nutrition tables (food_logs, foods, water_logs, workouts,
+-- plans). Deletes, profile edits, and token changes are intentionally disallowed.
+create or replace function public.agent_write_record(
+  p_token  text,
+  p_entity text,
+  p_record jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_catalog
+as $$
+declare
+  v_user_id uuid;
+  v_id      text;
+  v_now_ms  bigint;
+  v_data    jsonb;
+begin
+  v_user_id := public._resolve_agent_token(p_token);
+
+  if p_entity not in ('food_logs', 'foods', 'water_logs', 'workouts', 'plans') then
+    raise exception 'Entity "%" is not writable by AI agents', coalesce(p_entity, '')
+      using errcode = '22023';
+  end if;
+
+  if p_record is null or jsonb_typeof(p_record) <> 'object' then
+    raise exception 'p_record must be a JSON object' using errcode = '22023';
+  end if;
+
+  v_id := trim(coalesce(p_record->>'id', ''));
+  if length(v_id) < 1 or length(v_id) > 128 then
+    raise exception 'p_record.id must be a non-empty string (max 128 chars)' using errcode = '22023';
+  end if;
+
+  v_now_ms := (extract(epoch from now()) * 1000)::bigint;
+  v_data := p_record || jsonb_build_object('id', v_id, 'updatedAt', v_now_ms);
+
+  execute format(
+    'insert into public.%I (id, user_id, data, updated_at)
+     values ($1, $2, $3, $4)
+     on conflict (user_id, id) do update
+       set data = excluded.data,
+           updated_at = excluded.updated_at',
+    p_entity
+  ) using v_id, v_user_id, v_data, v_now_ms;
+
+  return jsonb_build_object(
+    'ok', true,
+    'entity', p_entity,
+    'id', v_id,
+    'updatedAt', v_now_ms,
+    'record', v_data
+  );
+end;
+$$;
+
+revoke all on function public.agent_write_record(text, text, jsonb) from public;
+grant execute on function public.agent_write_record(text, text, jsonb) to anon, authenticated;
+
+

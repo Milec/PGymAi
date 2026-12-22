@@ -168,22 +168,27 @@ running the schema, the Cloud Sync panel tells you the tables are missing.
 workout/program) level, not field-by-field; the seeded exercise library is
 identical for everyone and isn't synced (only your custom exercises are).
 
-## AI Agent Access (read-only, requires Cloud Sync account)
+## AI Agent Access (read & log, requires Cloud Sync account)
 
-Signed-in users can generate revocable **read-only personal access tokens** in
+Signed-in users can generate revocable **personal access tokens** in
 **Profile → AI Agent Access** so external AI agents (Claude, ChatGPT, Cursor,
 Antigravity, or custom scripts) can read their synced workouts, estimated 1RMs,
-programs, plans, food journal, and hydration logs.
+programs, plans, food journal, and hydration logs — and **log new meals (e.g.
+from a food photo), saved foods, water, workouts, and workout plans** directly
+into STRIDE, syncing live via Supabase Realtime.
 
-- **Strictly read-only** — tokens resolve through a Postgres `SECURITY DEFINER`
-  RPC (`public.agent_read_data`) that only reads the token owner's rows and
-  updates `last_used_at`. Agents can never modify or delete data.
+- **Non-destructive by design** — tokens resolve through Postgres
+  `SECURITY DEFINER` RPCs (`public.agent_read_data` and
+  `public.agent_write_record`) scoped strictly to the token owner. Writes are
+  allowlisted to `food_logs`, `foods`, `water_logs`, `workouts`, and `plans`
+  (create/update only — agents can never delete data or overwrite your profile).
 - **Hashed at rest** — raw tokens (`stride_<random>`) are shown once at
   creation and stored only as SHA-256 hashes in `public.agent_tokens`. Revoke
   any token instantly from Profile.
 - **Two ways to connect**:
   1. **Direct SQL RPC (zero extra deploy)** — works immediately once
-     [`supabase/schema.sql`](supabase/schema.sql) is applied:
+     [`supabase/schema.sql`](supabase/schema.sql) is applied (`agent_read_data`
+     and `agent_write_record`):
      ```bash
      curl -X POST "https://<project>.supabase.co/rest/v1/rpc/agent_read_data" \
        -H "apikey: <VITE_SUPABASE_ANON_KEY>" \
@@ -193,16 +198,18 @@ programs, plans, food journal, and hydration logs.
   2. **Remote MCP Server + Clean Bearer REST API (Supabase Edge Function)** —
      deploy [`supabase/functions/agent-api`](supabase/functions/agent-api/index.ts)
      once to get native **MCP over Streamable HTTP** (`/functions/v1/agent-api/mcp`),
-     clean `Authorization: Bearer stride_...` JSON endpoints (`/overview`,
+     clean `Authorization: Bearer stride_...` JSON endpoints (GET `/overview`,
      `/profile`, `/workouts`, `/exercises`, `/nutrition`, `/hydration`,
-     `/programs`, `/export`), and an OpenAPI 3.1 spec (`/openapi.json`) for
+     `/programs`, `/export`; POST `/nutrition`, `/foods`, `/hydration`,
+     `/workouts`, `/plans`), and an OpenAPI 3.1 spec (`/openapi.json`) for
      Custom GPT Actions:
      ```bash
      supabase functions deploy agent-api --no-verify-jwt
      ```
      (`supabase/config.toml` also sets `verify_jwt = false` for `agent-api`.)
      No service-role key is needed — the Edge Function calls `agent_read_data`
-     using Supabase's built-in `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+     and `agent_write_record` using Supabase's built-in `SUPABASE_URL` and
+     `SUPABASE_ANON_KEY`.
 
 Profile's **Connection Guide** generates ready-to-paste MCP JSON and `curl`
 snippets pre-filled with your project's URLs.

@@ -86,8 +86,8 @@ export function AccountPanel() {
         <div className="flex flex-col gap-3">
           <p className="text-[12.5px] leading-relaxed text-[var(--ink-dim)]">
             Sign in to sync your workouts, programs, custom exercises, food journal, and profile
-            across all your devices — and generate read-only tokens for your AI agents. Your local
-            data stays put and merges on first sign-in.
+            across all your devices — and connect your AI agents to read and log your data. Your
+            local data stays put and merges on first sign-in.
           </p>
           <div>
             <HudButton

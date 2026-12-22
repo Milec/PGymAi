@@ -629,31 +629,35 @@ one), 100 g, 1 g (for exact gram entry), and 1 oz. Storage stays canonical
 in grams (`amountG`), so switching units never mutates history; the picker
 merely re-derives the servings count when the unit changes.
 
-### AI Agent Read-Only Access (Remote MCP + REST + SQL RPC)
+### AI Agent Access (Remote MCP + REST + SQL RPC)
 
 Because STRIDE is a static GitHub Pages PWA backed only by optional Supabase,
 letting users connect external AI agents (Claude, ChatGPT, Cursor, Antigravity,
 custom scripts) without introducing a separate hosted backend relies on two
 layered Supabase primitives:
 
-1. **Hashed personal access tokens + SQL RPC (`supabase/schema.sql`)**:
+1. **Hashed personal access tokens + SQL RPCs (`supabase/schema.sql`)**:
    `public.agent_tokens` stores only `token_prefix` and a lowercase hex SHA-256
    `token_hash` (computed client-side via Web Crypto and verified in Postgres
    with native `encode(sha256(convert_to(trim(p_token), 'UTF8')), 'hex')`,
    requiring no extra extensions). RLS scopes token CRUD to `auth.uid()`.
-   `public.agent_read_data(...)` is a `SECURITY DEFINER` RPC callable by `anon`
-   that resolves the token hash, rejects revoked/unknown tokens with SQLSTATE
-   `28000`, stamps `last_used_at`, and returns only that owner's synced data.
-   Because this lives in `schema.sql`, direct HTTP access works immediately
-   without deploying an Edge Function.
+   `public.agent_read_data(...)` and `public.agent_write_record(...)` are
+   `SECURITY DEFINER` RPCs callable by `anon` that resolve the token hash,
+   reject revoked/unknown tokens with SQLSTATE `28000`, stamp `last_used_at`,
+   and enforce user isolation. Writes are allowlisted in Postgres to
+   `food_logs`, `foods`, `water_logs`, `workouts`, and `plans` (create/update
+   only — no deletes, no profile overwrites) and stamp `updatedAt` so Supabase
+   Realtime immediately syncs agent-logged entries to open devices.
 2. **Remote MCP + Bearer REST Edge Function (`supabase/functions/agent-api/`)**:
-   Wraps `agent_read_data` using Supabase's built-in `SUPABASE_URL` and
-   `SUPABASE_ANON_KEY` (never `SUPABASE_SERVICE_ROLE_KEY`, preserving strict
-   read-only isolation even at the function layer). Exposes MCP over Streamable
-   HTTP (`/mcp`, with `tools/list`, `tools/call`, `resources/list`,
-   `resources/read`), clean read-only REST endpoints (`/overview`, `/profile`,
-   `/workouts`, `/exercises`, `/nutrition`, `/hydration`, `/programs`,
-   `/export`), and an OpenAPI 3.1 schema (`/openapi.json`). Pure protocol and
-   analytics logic lives in `protocol.ts` with no Deno-only imports so it is
-   directly unit-tested under Vitest (`src/lib/agentProtocol.test.ts`).
+   Wraps `agent_read_data` and `agent_write_record` using Supabase's built-in
+   `SUPABASE_URL` and `SUPABASE_ANON_KEY` (never `SUPABASE_SERVICE_ROLE_KEY`).
+   Exposes MCP over Streamable HTTP (`/mcp`, with 8 read tools, 5 non-destructive
+   write tools — `log_food`, `save_food`, `log_water`, `log_workout`,
+   `save_workout_plan` — and read resources), REST GET/POST endpoints, and an
+   OpenAPI 3.1 schema (`/openapi.json`). `log_food` accepts either total-portion
+   macros (ideal for logging meals from photos) or per-100g macros and converts
+   them into STRIDE's canonical `per100: { kcal, proteinG, carbsG, fatG }` +
+   `amountG` model. Pure protocol and analytics logic lives in `protocol.ts`
+   with no Deno-only imports so it is directly unit-tested under Vitest
+   (`src/lib/agentProtocol.test.ts`).
 

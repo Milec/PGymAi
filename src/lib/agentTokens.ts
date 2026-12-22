@@ -92,7 +92,17 @@ export function buildMcpConfigSnippet(mcpUrl: string, token = '<YOUR_STRIDE_TOKE
 
 /** Ready-to-run curl command for the clean Bearer REST API (requires `agent-api` Edge Function). */
 export function buildRestCurlSnippet(restBaseUrl: string, token = '<YOUR_STRIDE_TOKEN>'): string {
-  return `curl -H "Authorization: Bearer ${token}" \\\n  "${restBaseUrl}/overview"`;
+  return [
+    `# Read athlete overview`,
+    `curl -H "Authorization: Bearer ${token}" \\`,
+    `  "${restBaseUrl}/overview"`,
+    ``,
+    `# Log a meal (e.g. estimated from a photo)`,
+    `curl -X POST "${restBaseUrl}/nutrition" \\`,
+    `  -H "Authorization: Bearer ${token}" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"name":"Chicken Burrito Bowl","meal":"lunch","kcal":720,"protein_g":48,"carbs_g":68,"fat_g":26,"amount_g":450}'`,
+  ].join('\n');
 }
 
 /** Ready-to-run curl command for the pure-SQL RPC (works immediately with just `schema.sql`). */

@@ -1,8 +1,12 @@
 /**
- * STRIDE AI Agent Read-Only Protocol (Remote MCP over Streamable HTTP + REST API).
+ * STRIDE AI Agent Protocol (Remote MCP over Streamable HTTP + REST API).
  *
  * Pure Web-Standard TypeScript (no Deno/Node-only imports) so the exact same
  * handler runs inside the Supabase Edge Function AND under Vitest unit tests.
+ *
+ * Capabilities:
+ * - Read: profile, workouts, exercise history, nutrition, hydration, programs, plans, full export.
+ * - Non-destructive write (create/update only, no deletes): food_logs, foods, water_logs, workouts, plans.
  */
 
 export type AgentSection =
@@ -14,6 +18,8 @@ export type AgentSection =
   | 'food_logs'
   | 'foods'
   | 'water_logs';
+
+export type WritableEntity = 'food_logs' | 'foods' | 'water_logs' | 'workouts' | 'plans';
 
 export const ALL_SECTIONS: readonly AgentSection[] = [
   'profile',
@@ -28,9 +34,13 @@ export const ALL_SECTIONS: readonly AgentSection[] = [
 
 export interface AgentMacroSet {
   kcal: number;
-  protein: number;
-  carbs: number;
-  fat: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  // Backwards-compatible aliases if older test fixtures or external records omit the G suffix
+  protein?: number;
+  carbs?: number;
+  fat?: number;
 }
 
 export interface AgentProfile {
@@ -49,6 +59,7 @@ export interface AgentProfile {
   };
   hydration?: {
     targetMl?: number;
+    auto?: boolean;
     mode?: string;
   };
   updatedAt?: number;
@@ -127,7 +138,7 @@ export interface AgentPlan {
 export interface AgentFoodLog {
   id: string;
   date: string;
-  meal: string;
+  meal: 'breakfast' | 'lunch' | 'dinner' | 'snacks';
   name: string;
   brand?: string;
   per100: AgentMacroSet;
@@ -160,7 +171,7 @@ export interface AgentWaterLog {
 
 export interface AgentSnapshot {
   schemaVersion: number;
-  readOnly: boolean;
+  readOnly?: boolean;
   generatedAt: string;
   profile?: AgentProfile | null;
   workouts?: AgentWorkout[];
@@ -180,7 +191,25 @@ export interface ReadQuery {
   limit?: number;
 }
 
+export interface WriteResult {
+  ok: boolean;
+  entity: WritableEntity;
+  id: string;
+  updatedAt: number;
+  record: Record<string, unknown>;
+}
+
 export type DataFetcher = (token: string, query: ReadQuery) => Promise<AgentSnapshot>;
+export type DataWriter = (
+  token: string,
+  entity: WritableEntity,
+  record: Record<string, unknown>,
+) => Promise<WriteResult>;
+
+export interface AgentHandlerOptions {
+  publicBaseUrl?: string;
+  writeData?: DataWriter;
+}
 
 export class AgentAuthError extends Error {
   constructor(message = 'Invalid or revoked agent token') {
@@ -197,11 +226,14 @@ export class AgentBadRequestError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Formatting & Analytics Helpers
+// Formatting, Unit Conversion & Analytics Helpers
 // ---------------------------------------------------------------------------
 
 const KG_TO_LB = 2.2046226218;
+const LB_TO_KG = 1 / KG_TO_LB;
+const OZ_TO_ML = 29.5735295625;
 const ACRONYMS = new Set(['rdl', 'ohp', 'db', 'bb', 'ez', 'kb', 'trx', 'ghd', 'ab']);
+const VALID_MEALS = new Set(['breakfast', 'lunch', 'dinner', 'snacks']);
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -209,6 +241,33 @@ function round1(n: number): number {
 
 function kgToDisplay(kg: number, unit: 'kg' | 'lb'): number {
   return round1(unit === 'lb' ? kg * KG_TO_LB : kg);
+}
+
+function generateId(prefix: string): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `${prefix}_${Date.now().toString(36)}_${hex}`;
+}
+
+export function slugifyExercise(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+/** Read macro values handling STRIDE's canonical `proteinG/carbsG/fatG` keys. */
+function readMacroNumbers(m?: AgentMacroSet | null) {
+  return {
+    kcal: Number(m?.kcal ?? 0),
+    proteinG: Number(m?.proteinG ?? m?.protein ?? 0),
+    carbsG: Number(m?.carbsG ?? m?.carbs ?? 0),
+    fatG: Number(m?.fatG ?? m?.fat ?? 0),
+  };
 }
 
 /** Epley estimated 1RM formula (matches STRIDE's default in src/lib/e1rm.ts). */
@@ -237,6 +296,10 @@ export function resolveExerciseName(
 
 function isoDateFromMs(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 export function enrichWorkouts(
@@ -417,10 +480,11 @@ export function summarizeNutrition(foodLogs: AgentFoodLog[], profile?: AgentProf
 
   const entries = foodLogs.map((entry) => {
     const scale = (entry.amountG ?? 0) / 100;
-    const kcal = Math.round((entry.per100?.kcal ?? 0) * scale);
-    const proteinG = round1((entry.per100?.protein ?? 0) * scale);
-    const carbsG = round1((entry.per100?.carbs ?? 0) * scale);
-    const fatG = round1((entry.per100?.fat ?? 0) * scale);
+    const per100 = readMacroNumbers(entry.per100);
+    const kcal = Math.round(per100.kcal * scale);
+    const proteinG = round1(per100.proteinG * scale);
+    const carbsG = round1(per100.carbsG * scale);
+    const fatG = round1(per100.fatG * scale);
 
     const day = byDay.get(entry.date) ?? {
       date: entry.date,
@@ -463,8 +527,11 @@ export function summarizeNutrition(foodLogs: AgentFoodLog[], profile?: AgentProf
         }
       : null;
 
+  const rawTargets = profile?.nutrition?.targets;
+  const targets = rawTargets ? readMacroNumbers(rawTargets) : null;
+
   return {
-    targets: profile?.nutrition?.targets ?? null,
+    targets,
     loggedDaysCount: loggedDays,
     averagesPerLoggedDay,
     dailyTotals,
@@ -531,7 +598,6 @@ export function buildOverview(snapshot: AgentSnapshot) {
 
   return {
     generatedAt: snapshot.generatedAt,
-    readOnly: true,
     athlete: profile
       ? {
           name: profile.name ?? null,
@@ -577,6 +643,166 @@ export function buildOverview(snapshot: AgentSnapshot) {
 }
 
 // ---------------------------------------------------------------------------
+// Input Validation & Record Builders (for Write Tools)
+// ---------------------------------------------------------------------------
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDateArg(value: unknown, field: string): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' || !DATE_RE.test(value)) {
+    throw new AgentBadRequestError(`${field} must be YYYY-MM-DD`);
+  }
+  return value;
+}
+
+function parseLimitArg(value: unknown, fallback: number, max = 1000): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n < 1) {
+    throw new AgentBadRequestError('limit must be a positive integer');
+  }
+  return Math.min(Math.floor(n), max);
+}
+
+function parseSectionsParam(raw: string | null): AgentSection[] | undefined {
+  if (!raw) return undefined;
+  const requested = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!requested.length) return undefined;
+  const valid = new Set<string>(ALL_SECTIONS);
+  for (const s of requested) {
+    if (!valid.has(s)) {
+      throw new AgentBadRequestError(
+        `Unknown section "${s}". Valid sections: ${ALL_SECTIONS.join(', ')}`,
+      );
+    }
+  }
+  return requested as AgentSection[];
+}
+
+function requireNonEmptyString(value: unknown, field: string, maxLen = 200): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AgentBadRequestError(`${field} is required and must be a non-empty string`);
+  }
+  return value.trim().slice(0, maxLen);
+}
+
+function optionalString(value: unknown, maxLen = 500): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function parseNonNegativeNumber(value: unknown, field: string, fallback?: number): number {
+  if (value === undefined || value === null || value === '') {
+    if (fallback !== undefined) return fallback;
+    throw new AgentBadRequestError(`${field} is required`);
+  }
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new AgentBadRequestError(`${field} must be a non-negative number`);
+  }
+  return n;
+}
+
+function parsePositiveNumber(value: unknown, field: string, fallback?: number): number {
+  const n = parseNonNegativeNumber(value, field, fallback);
+  if (n <= 0) throw new AgentBadRequestError(`${field} must be greater than 0`);
+  return n;
+}
+
+function parseMeal(value: unknown): 'breakfast' | 'lunch' | 'dinner' | 'snacks' {
+  if (value === undefined || value === null || value === '') return 'snacks';
+  if (typeof value !== 'string') {
+    throw new AgentBadRequestError('meal must be one of breakfast, lunch, dinner, snacks');
+  }
+  const normalized = value.trim().toLowerCase() === 'snack' ? 'snacks' : value.trim().toLowerCase();
+  if (!VALID_MEALS.has(normalized)) {
+    throw new AgentBadRequestError('meal must be one of breakfast, lunch, dinner, snacks');
+  }
+  return normalized as 'breakfast' | 'lunch' | 'dinner' | 'snacks';
+}
+
+function buildFoodPer100AndAmount(args: Record<string, unknown>): {
+  per100: { kcal: number; proteinG: number; carbsG: number; fatG: number };
+  amountG: number;
+  servingG: number;
+  totals: { kcal: number; proteinG: number; carbsG: number; fatG: number };
+} {
+  const rawPer100 = args.per100;
+  if (rawPer100 && typeof rawPer100 === 'object') {
+    const p = rawPer100 as Record<string, unknown>;
+    const amountG = round1(parsePositiveNumber(args.amount_g ?? args.amountG, 'amount_g', 100));
+    const servingG = round1(
+      parsePositiveNumber(args.serving_g ?? args.servingG, 'serving_g', amountG),
+    );
+    const per100 = {
+      kcal: round1(parseNonNegativeNumber(p.kcal, 'per100.kcal')),
+      proteinG: round1(parseNonNegativeNumber(p.proteinG ?? p.protein_g ?? p.protein, 'per100.proteinG', 0)),
+      carbsG: round1(parseNonNegativeNumber(p.carbsG ?? p.carbs_g ?? p.carbs, 'per100.carbsG', 0)),
+      fatG: round1(parseNonNegativeNumber(p.fatG ?? p.fat_g ?? p.fat, 'per100.fatG', 0)),
+    };
+    const scale = amountG / 100;
+    return {
+      per100,
+      amountG,
+      servingG,
+      totals: {
+        kcal: Math.round(per100.kcal * scale),
+        proteinG: round1(per100.proteinG * scale),
+        carbsG: round1(per100.carbsG * scale),
+        fatG: round1(per100.fatG * scale),
+      },
+    };
+  }
+
+  // Total-portion mode (ideal for logging meals from photos or descriptions)
+  const kcal = parseNonNegativeNumber(args.kcal ?? args.calories, 'kcal');
+  const proteinG = parseNonNegativeNumber(args.protein_g ?? args.proteinG ?? args.protein, 'protein_g', 0);
+  const carbsG = parseNonNegativeNumber(args.carbs_g ?? args.carbsG ?? args.carbs, 'carbs_g', 0);
+  const fatG = parseNonNegativeNumber(args.fat_g ?? args.fatG ?? args.fat, 'fat_g', 0);
+  const amountG = round1(parsePositiveNumber(args.amount_g ?? args.amountG, 'amount_g', 100));
+  const servingG = round1(
+    parsePositiveNumber(args.serving_g ?? args.servingG, 'serving_g', amountG),
+  );
+  const factor = 100 / amountG;
+  return {
+    per100: {
+      kcal: round1(kcal * factor),
+      proteinG: round1(proteinG * factor),
+      carbsG: round1(carbsG * factor),
+      fatG: round1(fatG * factor),
+    },
+    amountG,
+    servingG,
+    totals: {
+      kcal: Math.round(kcal),
+      proteinG: round1(proteinG),
+      carbsG: round1(carbsG),
+      fatG: round1(fatG),
+    },
+  };
+}
+
+function parseWeightKg(obj: Record<string, unknown>, required: boolean): number | undefined {
+  const kgVal = obj.weight_kg ?? obj.weightKg;
+  const lbVal = obj.weight_lb ?? obj.weightLb ?? obj.weight_lbs;
+  if (kgVal !== undefined && kgVal !== null && kgVal !== '') {
+    return round1(parseNonNegativeNumber(kgVal, 'weight_kg'));
+  }
+  if (lbVal !== undefined && lbVal !== null && lbVal !== '') {
+    return round1(parseNonNegativeNumber(lbVal, 'weight_lb') * LB_TO_KG);
+  }
+  if (required) {
+    throw new AgentBadRequestError('Each set requires weight_kg or weight_lb');
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
 // MCP Definitions (Tools & Resources)
 // ---------------------------------------------------------------------------
 
@@ -584,21 +810,16 @@ const MCP_SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
 const MCP_DEFAULT_VERSION = '2025-03-26';
 
 export const MCP_TOOLS = [
+  // ---- Read Tools ----
   {
     name: 'get_overview',
     description:
-      'Get a concise read-only overview of the athlete: profile stats, recent training frequency, top estimated 1RM lifts, nutrition averages vs targets, and hydration summary. Call this first for general coaching questions.',
+      'Get a concise overview of the athlete: profile stats, recent training frequency, top estimated 1RM lifts, nutrition averages vs targets, and hydration summary. Call this first for general coaching questions.',
     inputSchema: {
       type: 'object',
       properties: {
-        date_from: {
-          type: 'string',
-          description: 'Optional lower bound YYYY-MM-DD for recent logs.',
-        },
-        date_to: {
-          type: 'string',
-          description: 'Optional upper bound YYYY-MM-DD for recent logs.',
-        },
+        date_from: { type: 'string', description: 'Optional lower bound YYYY-MM-DD for recent logs.' },
+        date_to: { type: 'string', description: 'Optional upper bound YYYY-MM-DD for recent logs.' },
       },
       additionalProperties: false,
     },
@@ -726,6 +947,170 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // ---- Non-Destructive Write Tools ----
+  {
+    name: 'log_food',
+    description:
+      'Log a food or meal into the STRIDE Fuel journal (syncs live to the user app). Ideal for logging meals from photos, descriptions, or nutrition labels. Pass total macros for the eaten portion (kcal, protein_g, carbs_g, fat_g + optional amount_g) OR per100 macros + amount_g. Always pass the user local date (YYYY-MM-DD) when known.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Descriptive name of the food or meal (e.g. "Grilled Chicken Burrito Bowl").' },
+        meal: {
+          type: 'string',
+          enum: ['breakfast', 'lunch', 'dinner', 'snacks'],
+          description: 'Meal bucket (defaults to "snacks").',
+        },
+        date: { type: 'string', description: 'Local journal date YYYY-MM-DD (defaults to today UTC).' },
+        kcal: { type: 'number', description: 'Total calories for the logged portion (omit if using per100).' },
+        protein_g: { type: 'number', description: 'Total protein in grams for the logged portion.' },
+        carbs_g: { type: 'number', description: 'Total carbohydrates in grams for the logged portion.' },
+        fat_g: { type: 'number', description: 'Total fat in grams for the logged portion.' },
+        amount_g: { type: 'number', description: 'Estimated weight of the portion in grams (defaults to 100).' },
+        serving_g: { type: 'number', description: 'Optional labelled serving size in grams (defaults to amount_g).' },
+        per100: {
+          type: 'object',
+          description: 'Alternative to total macros: nutrition values per 100g.',
+          properties: {
+            kcal: { type: 'number' },
+            proteinG: { type: 'number' },
+            carbsG: { type: 'number' },
+            fatG: { type: 'number' },
+          },
+        },
+        brand: { type: 'string', description: 'Optional brand or restaurant name.' },
+        barcode: { type: 'string', description: 'Optional UPC/EAN barcode.' },
+        save_to_my_foods: {
+          type: 'boolean',
+          description: 'If true, also saves this item to reusable "My Foods".',
+        },
+        id: { type: 'string', description: 'Optional existing food log id to update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_food',
+    description:
+      'Save a reusable food to the user "My Foods" library in STRIDE for quick future re-logging.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Food name.' },
+        brand: { type: 'string', description: 'Optional brand name.' },
+        barcode: { type: 'string', description: 'Optional barcode.' },
+        kcal: { type: 'number', description: 'Calories per serving (omit if using per100).' },
+        protein_g: { type: 'number', description: 'Protein (g) per serving.' },
+        carbs_g: { type: 'number', description: 'Carbs (g) per serving.' },
+        fat_g: { type: 'number', description: 'Fat (g) per serving.' },
+        serving_g: { type: 'number', description: 'Serving size in grams (defaults to 100).' },
+        per100: {
+          type: 'object',
+          description: 'Alternative to per-serving values: macros per 100g.',
+          properties: {
+            kcal: { type: 'number' },
+            proteinG: { type: 'number' },
+            carbsG: { type: 'number' },
+            fatG: { type: 'number' },
+          },
+        },
+        id: { type: 'string', description: 'Optional existing saved food id to update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'log_water',
+    description:
+      'Log a water intake entry in STRIDE Hydration tracker (syncs live to the user app). Provide ml or oz.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ml: { type: 'number', description: 'Water amount in milliliters (e.g. 500).' },
+        oz: { type: 'number', description: 'Alternative: water amount in US fluid ounces (e.g. 16).' },
+        date: { type: 'string', description: 'Local journal date YYYY-MM-DD (defaults to today UTC).' },
+        id: { type: 'string', description: 'Optional existing water log id to update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'log_workout',
+    description:
+      'Log a completed strength training workout in STRIDE (appears in Activity Log, Progress, and Strength Standards).',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'entries'],
+      properties: {
+        title: { type: 'string', description: 'Session title (e.g. "Upper Body A").' },
+        date: { type: 'string', description: 'Workout date YYYY-MM-DD (defaults to today UTC).' },
+        started_at: { type: 'string', description: 'Optional ISO-8601 start timestamp.' },
+        duration_min: { type: 'number', description: 'Session duration in minutes (defaults to 45).' },
+        entries: {
+          type: 'array',
+          description: 'Exercises performed in order.',
+          items: {
+            type: 'object',
+            required: ['exercise', 'sets'],
+            properties: {
+              exercise: {
+                type: 'string',
+                description: 'Exercise name or slug id (e.g. "Bench Press" or "bench-press").',
+              },
+              notes: { type: 'string' },
+              sets: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['reps'],
+                  properties: {
+                    weight_kg: { type: 'number', description: 'Load in kg (or provide weight_lb).' },
+                    weight_lb: { type: 'number', description: 'Load in lb (converted to kg).' },
+                    reps: { type: 'integer', minimum: 1 },
+                    rpe: { type: 'number', minimum: 1, maximum: 10 },
+                    completed: { type: 'boolean', description: 'Defaults to true.' },
+                    notes: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
+        id: { type: 'string', description: 'Optional existing workout id to update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_workout_plan',
+    description:
+      'Create or update a reusable workout blueprint in STRIDE Workout Planner so the user can launch it with one tap.',
+    inputSchema: {
+      type: 'object',
+      required: ['name', 'exercises'],
+      properties: {
+        name: { type: 'string', description: 'Plan name (e.g. "Push Hypertrophy").' },
+        exercises: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['exercise', 'sets'],
+            properties: {
+              exercise: { type: 'string', description: 'Exercise name or slug id (e.g. "Incline Dumbbell Press").' },
+              sets: { type: 'integer', minimum: 1, maximum: 20 },
+              reps: { type: 'integer', minimum: 1 },
+              weight_kg: { type: 'number', description: 'Optional target load in kg.' },
+              weight_lb: { type: 'number', description: 'Optional target load in lb.' },
+            },
+          },
+        },
+        id: { type: 'string', description: 'Optional existing plan id to update.' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 export const MCP_RESOURCES = [
@@ -755,52 +1140,11 @@ export const MCP_RESOURCES = [
   },
   {
     uri: 'stride://export',
-    name: 'Full Read-Only Export',
+    name: 'Full Data Export',
     description: 'Complete raw snapshot of synced STRIDE data.',
     mimeType: 'application/json',
   },
 ] as const;
-
-// ---------------------------------------------------------------------------
-// Query / Input Parsing
-// ---------------------------------------------------------------------------
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function parseDateArg(value: unknown, field: string): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  if (typeof value !== 'string' || !DATE_RE.test(value)) {
-    throw new AgentBadRequestError(`${field} must be YYYY-MM-DD`);
-  }
-  return value;
-}
-
-function parseLimitArg(value: unknown, fallback: number, max = 1000): number {
-  if (value === undefined || value === null || value === '') return fallback;
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n) || n < 1) {
-    throw new AgentBadRequestError('limit must be a positive integer');
-  }
-  return Math.min(Math.floor(n), max);
-}
-
-function parseSectionsParam(raw: string | null): AgentSection[] | undefined {
-  if (!raw) return undefined;
-  const requested = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!requested.length) return undefined;
-  const valid = new Set<string>(ALL_SECTIONS);
-  for (const s of requested) {
-    if (!valid.has(s)) {
-      throw new AgentBadRequestError(
-        `Unknown section "${s}". Valid sections: ${ALL_SECTIONS.join(', ')}`,
-      );
-    }
-  }
-  return requested as AgentSection[];
-}
 
 // ---------------------------------------------------------------------------
 // Tool Execution (shared by MCP tools/call, MCP resources/read, and REST)
@@ -811,18 +1155,27 @@ async function executeTool(
   args: Record<string, unknown>,
   token: string,
   fetchData: DataFetcher,
+  writeData?: DataWriter,
 ): Promise<unknown> {
   const dateFrom = parseDateArg(args.date_from, 'date_from');
   const dateTo = parseDateArg(args.date_to, 'date_to');
 
+  const requireWriter = (): DataWriter => {
+    if (!writeData) {
+      throw new AgentBadRequestError('Write operations are not enabled on this server instance.');
+    }
+    return writeData;
+  };
+
   switch (name) {
+    // ---- Read Tools ----
     case 'get_overview': {
       const snap = await fetchData(token, { dateFrom, dateTo, limit: 200 });
       return buildOverview(snap);
     }
     case 'get_profile': {
       const snap = await fetchData(token, { sections: ['profile'] });
-      return { generatedAt: snap.generatedAt, readOnly: true, profile: snap.profile ?? null };
+      return { generatedAt: snap.generatedAt, profile: snap.profile ?? null };
     }
     case 'list_workouts': {
       const limit = parseLimitArg(args.limit, 30, 500);
@@ -842,7 +1195,6 @@ async function executeTool(
       );
       return {
         generatedAt: snap.generatedAt,
-        readOnly: true,
         unit,
         count: workouts.length,
         workouts,
@@ -866,7 +1218,6 @@ async function executeTool(
       );
       return {
         generatedAt: snap.generatedAt,
-        readOnly: true,
         unit,
         count: exercises.length,
         exercises,
@@ -882,7 +1233,6 @@ async function executeTool(
       });
       return {
         generatedAt: snap.generatedAt,
-        readOnly: true,
         ...summarizeNutrition(snap.food_logs ?? [], snap.profile),
       };
     }
@@ -896,7 +1246,6 @@ async function executeTool(
       });
       return {
         generatedAt: snap.generatedAt,
-        readOnly: true,
         ...summarizeHydration(snap.water_logs ?? [], snap.profile),
       };
     }
@@ -906,7 +1255,6 @@ async function executeTool(
       });
       return {
         generatedAt: snap.generatedAt,
-        readOnly: true,
         programs: snap.programs ?? [],
         plans: snap.plans ?? [],
         customExercises: snap.custom_exercises ?? [],
@@ -916,6 +1264,283 @@ async function executeTool(
       const limit = parseLimitArg(args.limit, 200, 1000);
       return await fetchData(token, { dateFrom, dateTo, limit });
     }
+
+    // ---- Non-Destructive Write Tools ----
+    case 'log_food': {
+      const writer = requireWriter();
+      const foodName = requireNonEmptyString(args.name, 'name', 160);
+      const meal = parseMeal(args.meal);
+      const date = parseDateArg(args.date, 'date') ?? todayIsoDate();
+      const brand = optionalString(args.brand, 120);
+      const barcode = optionalString(args.barcode, 64);
+      const { per100, amountG, servingG, totals } = buildFoodPer100AndAmount(args);
+      const id = optionalString(args.id, 128) ?? generateId('food');
+      const now = Date.now();
+
+      const record: Record<string, unknown> = {
+        id,
+        date,
+        meal,
+        name: foodName,
+        per100,
+        amountG,
+        servingG,
+        loggedAt: now,
+        updatedAt: now,
+      };
+      if (brand) record.brand = brand;
+      if (barcode) record.barcode = barcode;
+
+      const written = await writer(token, 'food_logs', record);
+
+      let savedFoodId: string | undefined;
+      if (args.save_to_my_foods === true) {
+        const sfId = generateId('sf');
+        const sfRecord: Record<string, unknown> = {
+          id: sfId,
+          name: foodName,
+          per100,
+          servingG,
+          custom: true,
+          lastUsedAt: now,
+          updatedAt: now,
+        };
+        if (brand) sfRecord.brand = brand;
+        if (barcode) sfRecord.barcode = barcode;
+        await writer(token, 'foods', sfRecord);
+        savedFoodId = sfId;
+      }
+
+      return {
+        saved: true,
+        entity: 'food_logs',
+        id: written.id,
+        date,
+        meal,
+        name: foodName,
+        amountG,
+        servingG,
+        totals,
+        savedFoodId,
+      };
+    }
+
+    case 'save_food': {
+      const writer = requireWriter();
+      const foodName = requireNonEmptyString(args.name, 'name', 160);
+      const brand = optionalString(args.brand, 120);
+      const barcode = optionalString(args.barcode, 64);
+      const amountForPer100 = args.serving_g ?? args.servingG ?? args.amount_g ?? args.amountG ?? 100;
+      const { per100, servingG } = buildFoodPer100AndAmount({
+        ...args,
+        amount_g: amountForPer100,
+        serving_g: amountForPer100,
+      });
+      const id = optionalString(args.id, 128) ?? generateId('sf');
+      const now = Date.now();
+
+      const record: Record<string, unknown> = {
+        id,
+        name: foodName,
+        per100,
+        servingG,
+        custom: true,
+        lastUsedAt: now,
+        updatedAt: now,
+      };
+      if (brand) record.brand = brand;
+      if (barcode) record.barcode = barcode;
+
+      const written = await writer(token, 'foods', record);
+      return {
+        saved: true,
+        entity: 'foods',
+        id: written.id,
+        name: foodName,
+        servingG,
+        per100,
+      };
+    }
+
+    case 'log_water': {
+      const writer = requireWriter();
+      let ml: number;
+      if (args.ml !== undefined && args.ml !== null && args.ml !== '') {
+        ml = Math.round(parsePositiveNumber(args.ml, 'ml'));
+      } else if (args.oz !== undefined && args.oz !== null && args.oz !== '') {
+        ml = Math.round(parsePositiveNumber(args.oz, 'oz') * OZ_TO_ML);
+      } else {
+        throw new AgentBadRequestError('Provide ml or oz for water intake');
+      }
+      if (ml > 20_000) {
+        throw new AgentBadRequestError('ml seems too large for a single water log (max 20000 ml)');
+      }
+      const date = parseDateArg(args.date, 'date') ?? todayIsoDate();
+      const id = optionalString(args.id, 128) ?? generateId('water');
+      const now = Date.now();
+
+      const written = await writer(token, 'water_logs', {
+        id,
+        date,
+        ml,
+        loggedAt: now,
+        updatedAt: now,
+      });
+
+      return {
+        saved: true,
+        entity: 'water_logs',
+        id: written.id,
+        date,
+        ml,
+      };
+    }
+
+    case 'log_workout': {
+      const writer = requireWriter();
+      const title = requireNonEmptyString(args.title, 'title', 160);
+      if (!Array.isArray(args.entries) || args.entries.length === 0) {
+        throw new AgentBadRequestError('entries must be a non-empty array');
+      }
+      const date = parseDateArg(args.date, 'date');
+      let startedAt = Date.now();
+      if (typeof args.started_at === 'string' && args.started_at.trim()) {
+        const parsed = Date.parse(args.started_at);
+        if (Number.isNaN(parsed)) {
+          throw new AgentBadRequestError('started_at must be a valid ISO-8601 timestamp');
+        }
+        startedAt = parsed;
+      } else if (date) {
+        startedAt = Date.parse(`${date}T12:00:00Z`);
+      }
+      const durationMin = parsePositiveNumber(args.duration_min ?? args.durationMin, 'duration_min', 45);
+      const finishedAt = startedAt + Math.round(durationMin * 60_000);
+
+      const entries: AgentWorkoutEntry[] = args.entries.map((rawEntry, idx) => {
+        if (!rawEntry || typeof rawEntry !== 'object') {
+          throw new AgentBadRequestError(`entries[${idx}] must be an object`);
+        }
+        const e = rawEntry as Record<string, unknown>;
+        const exRaw = requireNonEmptyString(e.exercise ?? e.exerciseId, `entries[${idx}].exercise`, 120);
+        const exerciseId = slugifyExercise(exRaw);
+        if (!exerciseId) {
+          throw new AgentBadRequestError(`entries[${idx}].exercise is invalid`);
+        }
+        if (!Array.isArray(e.sets) || e.sets.length === 0) {
+          throw new AgentBadRequestError(`entries[${idx}].sets must be a non-empty array`);
+        }
+        const sets: AgentLoggedSet[] = e.sets.map((rawSet, sIdx) => {
+          if (!rawSet || typeof rawSet !== 'object') {
+            throw new AgentBadRequestError(`entries[${idx}].sets[${sIdx}] must be an object`);
+          }
+          const s = rawSet as Record<string, unknown>;
+          const weightKg = parseWeightKg(s, true)!;
+          const reps = Math.round(parsePositiveNumber(s.reps, `entries[${idx}].sets[${sIdx}].reps`));
+          const rpeRaw = s.rpe;
+          let rpe: number | undefined;
+          if (rpeRaw !== undefined && rpeRaw !== null && rpeRaw !== '') {
+            rpe = parsePositiveNumber(rpeRaw, `entries[${idx}].sets[${sIdx}].rpe`);
+            if (rpe > 10) throw new AgentBadRequestError('rpe must be between 1 and 10');
+          }
+          const setObj: AgentLoggedSet = {
+            id: generateId('set'),
+            weightKg,
+            reps,
+            completed: s.completed === undefined ? true : Boolean(s.completed),
+          };
+          if (rpe !== undefined) setObj.rpe = rpe;
+          const notes = optionalString(s.notes, 240);
+          if (notes) setObj.notes = notes;
+          return setObj;
+        });
+
+        const entryObj: AgentWorkoutEntry = {
+          id: generateId('we'),
+          exerciseId,
+          sets,
+        };
+        const notes = optionalString(e.notes, 400);
+        if (notes) entryObj.notes = notes;
+        return entryObj;
+      });
+
+      const id = optionalString(args.id, 128) ?? generateId('wo');
+      const now = Date.now();
+      const written = await writer(token, 'workouts', {
+        id,
+        title,
+        startedAt,
+        finishedAt,
+        entries,
+        updatedAt: now,
+      });
+
+      const totalSets = entries.reduce((sum, e) => sum + e.sets.length, 0);
+      return {
+        saved: true,
+        entity: 'workouts',
+        id: written.id,
+        title,
+        date: isoDateFromMs(startedAt),
+        durationMin,
+        exercisesCount: entries.length,
+        totalSets,
+      };
+    }
+
+    case 'save_workout_plan': {
+      const writer = requireWriter();
+      const planName = requireNonEmptyString(args.name, 'name', 160);
+      if (!Array.isArray(args.exercises) || args.exercises.length === 0) {
+        throw new AgentBadRequestError('exercises must be a non-empty array');
+      }
+
+      const exercises = args.exercises.map((rawEx, idx) => {
+        if (!rawEx || typeof rawEx !== 'object') {
+          throw new AgentBadRequestError(`exercises[${idx}] must be an object`);
+        }
+        const ex = rawEx as Record<string, unknown>;
+        const exRaw = requireNonEmptyString(ex.exercise ?? ex.exerciseId, `exercises[${idx}].exercise`, 120);
+        const exerciseId = slugifyExercise(exRaw);
+        if (!exerciseId) {
+          throw new AgentBadRequestError(`exercises[${idx}].exercise is invalid`);
+        }
+        const sets = Math.min(20, Math.round(parsePositiveNumber(ex.sets, `exercises[${idx}].sets`)));
+        const reps =
+          ex.reps !== undefined && ex.reps !== null && ex.reps !== ''
+            ? Math.round(parsePositiveNumber(ex.reps, `exercises[${idx}].reps`))
+            : undefined;
+        const weightKg = parseWeightKg(ex, false);
+
+        const slot: Record<string, unknown> = {
+          id: generateId('pe'),
+          exerciseId,
+          sets,
+        };
+        if (reps !== undefined) slot.reps = reps;
+        if (weightKg !== undefined) slot.weightKg = weightKg;
+        return slot;
+      });
+
+      const id = optionalString(args.id, 128) ?? generateId('plan');
+      const now = Date.now();
+      const written = await writer(token, 'plans', {
+        id,
+        name: planName,
+        exercises,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      return {
+        saved: true,
+        entity: 'plans',
+        id: written.id,
+        name: planName,
+        exercisesCount: exercises.length,
+      };
+    }
+
     default:
       throw new AgentBadRequestError(`Unknown tool: ${name}`);
   }
@@ -946,10 +1571,10 @@ export function buildOpenApiSpec(baseUrl: string) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'STRIDE Fitness & Nutrition Read-Only Agent API',
-      version: '1.0.0',
+      title: 'STRIDE Fitness & Nutrition Agent API',
+      version: '1.1.0',
       description:
-        'Strictly read-only API giving AI agents access to a user’s synced STRIDE workouts, strength progression, programs, plans, food journal, and hydration logs.',
+        'AI Agent API for STRIDE: read workouts, strength progression, programs, plans, food journal, and hydration logs; and create/update food logs, saved foods, water logs, workouts, and workout plans (non-destructive — no deletes).',
     },
     servers: [{ url: baseUrl }],
     security: [{ bearerAuth: [] }],
@@ -958,7 +1583,7 @@ export function buildOpenApiSpec(baseUrl: string) {
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',
-          description: 'Personal read-only STRIDE agent token (starts with stride_).',
+          description: 'Personal STRIDE agent token (starts with stride_).',
         },
       },
     },
@@ -993,6 +1618,28 @@ export function buildOpenApiSpec(baseUrl: string) {
           ],
           responses: { '200': { description: 'Workouts list JSON' } },
         },
+        post: {
+          operationId: 'logWorkout',
+          summary: 'Log a completed strength training workout',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['title', 'entries'],
+                  properties: {
+                    title: { type: 'string' },
+                    date: { type: 'string', format: 'date' },
+                    duration_min: { type: 'number' },
+                    entries: { type: 'array', items: { type: 'object' } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Saved workout confirmation' } },
+        },
       },
       '/exercises': {
         get: {
@@ -1018,6 +1665,62 @@ export function buildOpenApiSpec(baseUrl: string) {
           ],
           responses: { '200': { description: 'Nutrition summary JSON' } },
         },
+        post: {
+          operationId: 'logFood',
+          summary: 'Log a food or meal to the Fuel journal (accepts total portion macros or per100)',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['name'],
+                  properties: {
+                    name: { type: 'string' },
+                    meal: { type: 'string', enum: ['breakfast', 'lunch', 'dinner', 'snacks'] },
+                    date: { type: 'string', format: 'date' },
+                    kcal: { type: 'number' },
+                    protein_g: { type: 'number' },
+                    carbs_g: { type: 'number' },
+                    fat_g: { type: 'number' },
+                    amount_g: { type: 'number' },
+                    serving_g: { type: 'number' },
+                    brand: { type: 'string' },
+                    save_to_my_foods: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Saved food log confirmation' } },
+        },
+      },
+      '/foods': {
+        post: {
+          operationId: 'saveFood',
+          summary: 'Save a reusable food to "My Foods"',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['name'],
+                  properties: {
+                    name: { type: 'string' },
+                    kcal: { type: 'number' },
+                    protein_g: { type: 'number' },
+                    carbs_g: { type: 'number' },
+                    fat_g: { type: 'number' },
+                    serving_g: { type: 'number' },
+                    brand: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Saved food confirmation' } },
+        },
       },
       '/hydration': {
         get: {
@@ -1030,6 +1733,48 @@ export function buildOpenApiSpec(baseUrl: string) {
           ],
           responses: { '200': { description: 'Hydration summary JSON' } },
         },
+        post: {
+          operationId: 'logWater',
+          summary: 'Log a water intake event (pass ml or oz)',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ml: { type: 'number' },
+                    oz: { type: 'number' },
+                    date: { type: 'string', format: 'date' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Saved water log confirmation' } },
+        },
+      },
+      '/plans': {
+        post: {
+          operationId: 'saveWorkoutPlan',
+          summary: 'Create or update a reusable workout plan in the Workout Planner',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['name', 'exercises'],
+                  properties: {
+                    name: { type: 'string' },
+                    exercises: { type: 'array', items: { type: 'object' } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': { description: 'Saved plan confirmation' } },
+        },
       },
       '/programs': {
         get: {
@@ -1041,7 +1786,7 @@ export function buildOpenApiSpec(baseUrl: string) {
       '/export': {
         get: {
           operationId: 'exportAllData',
-          summary: 'Complete raw read-only JSON snapshot of synced STRIDE data',
+          summary: 'Complete raw JSON snapshot of synced STRIDE data',
           parameters: [
             {
               name: 'sections',
@@ -1125,6 +1870,7 @@ async function handleMcpPost(
   req: Request,
   token: string,
   fetchData: DataFetcher,
+  writeData?: DataWriter,
 ): Promise<Response> {
   let payload: JsonRpcRequest;
   try {
@@ -1159,10 +1905,10 @@ async function handleMcpPost(
             },
             serverInfo: {
               name: 'stride-fitness-agent',
-              version: '1.0.0',
+              version: '1.1.0',
             },
             instructions:
-              'Read-only access to the user’s STRIDE strength training and nutrition data. Call get_overview first for general coaching questions, list_workouts or get_exercise_history for lifting analysis, and get_nutrition_summary or get_hydration_logs for diet and water tracking.',
+              'Access to the user’s STRIDE strength training and nutrition data (read + non-destructive write for food, water, workouts, and plans — no deletes). Call get_overview first for general coaching questions; use log_food (total meal macros or per100) and log_water to log meals/photos/drinks directly into the app, and log_workout or save_workout_plan for training.',
           },
         });
       }
@@ -1190,7 +1936,7 @@ async function handleMcpPost(
         if (!toolName) {
           return jsonRpcError(id, -32602, 'Missing required params.name');
         }
-        const data = await executeTool(toolName, toolArgs, token, fetchData);
+        const data = await executeTool(toolName, toolArgs, token, fetchData, writeData);
         return jsonResponse({
           jsonrpc: '2.0',
           id,
@@ -1244,11 +1990,27 @@ async function handleMcpPost(
   }
 }
 
+async function parseJsonBody(req: Request): Promise<Record<string, unknown>> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    throw new AgentBadRequestError('Invalid JSON request body');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new AgentBadRequestError('Request body must be a JSON object');
+  }
+  return body as Record<string, unknown>;
+}
+
 export async function handleAgentRequest(
   req: Request,
   fetchData: DataFetcher,
-  publicBaseUrl?: string,
+  options?: string | AgentHandlerOptions,
 ): Promise<Response> {
+  const opts: AgentHandlerOptions =
+    typeof options === 'string' ? { publicBaseUrl: options } : (options ?? {});
+
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
@@ -1256,26 +2018,25 @@ export async function handleAgentRequest(
   const url = new URL(req.url);
   const subpath = normalizeSubpath(url.pathname);
   const derivedBase = `${url.origin}${url.pathname.slice(0, url.pathname.length - (subpath === '/' ? 0 : subpath.length)).replace(/\/+$/, '')}`;
-  const baseUrl = publicBaseUrl ? publicBaseUrl.replace(/\/+$/, '') : derivedBase;
+  const baseUrl = opts.publicBaseUrl ? opts.publicBaseUrl.replace(/\/+$/, '') : derivedBase;
 
   // Public discovery & OpenAPI spec (no user data exposed).
   if (req.method === 'GET' && (subpath === '/' || subpath === '/health')) {
     return jsonResponse({
       service: 'stride-agent-api',
-      version: '1.0.0',
-      readOnly: true,
+      version: '1.1.0',
+      readOnly: false,
+      permissions: {
+        read: ['profile', 'workouts', 'exercises', 'nutrition', 'hydration', 'programs', 'plans', 'export'],
+        write: ['nutrition (food_logs)', 'foods', 'hydration (water_logs)', 'workouts', 'plans'],
+        delete: false,
+      },
       mcpEndpoint: `${baseUrl}/mcp`,
       openApiSpec: `${baseUrl}/openapi.json`,
-      restEndpoints: [
-        '/overview',
-        '/profile',
-        '/workouts',
-        '/exercises',
-        '/nutrition',
-        '/hydration',
-        '/programs',
-        '/export',
-      ],
+      restEndpoints: {
+        GET: ['/overview', '/profile', '/workouts', '/exercises', '/nutrition', '/hydration', '/programs', '/export'],
+        POST: ['/nutrition', '/foods', '/hydration', '/workouts', '/plans'],
+      },
     });
   }
 
@@ -1292,7 +2053,7 @@ export async function handleAgentRequest(
     );
   }
 
-  // All remaining routes require a personal STRIDE read-only token.
+  // All remaining routes require a personal STRIDE agent token.
   const token = extractBearerToken(req);
   if (!token) {
     return jsonResponse(
@@ -1303,19 +2064,54 @@ export async function handleAgentRequest(
   }
 
   if (req.method === 'POST' && (subpath === '/mcp' || subpath === '/')) {
-    return handleMcpPost(req, token, fetchData);
+    return handleMcpPost(req, token, fetchData, opts.writeData);
   }
 
-  if (req.method !== 'GET') {
-    return jsonResponse(
-      { error: 'Read-only API: only GET REST endpoints and POST /mcp are supported.' },
-      405,
-      { Allow: 'GET, POST, OPTIONS' },
-    );
-  }
-
-  // Authenticated Read-Only REST endpoints
+  // Authenticated REST endpoints (GET for reads, POST for non-destructive writes)
   try {
+    if (req.method === 'POST') {
+      const body = await parseJsonBody(req);
+      switch (subpath) {
+        case '/nutrition':
+          return jsonResponse(
+            await executeTool('log_food', body, token, fetchData, opts.writeData),
+            201,
+          );
+        case '/foods':
+          return jsonResponse(
+            await executeTool('save_food', body, token, fetchData, opts.writeData),
+            201,
+          );
+        case '/hydration':
+          return jsonResponse(
+            await executeTool('log_water', body, token, fetchData, opts.writeData),
+            201,
+          );
+        case '/workouts':
+          return jsonResponse(
+            await executeTool('log_workout', body, token, fetchData, opts.writeData),
+            201,
+          );
+        case '/plans':
+          return jsonResponse(
+            await executeTool('save_workout_plan', body, token, fetchData, opts.writeData),
+            201,
+          );
+        default:
+          return jsonResponse({ error: `POST not supported on ${subpath}` }, 405, {
+            Allow: 'GET, OPTIONS',
+          });
+      }
+    }
+
+    if (req.method !== 'GET') {
+      return jsonResponse(
+        { error: 'Non-destructive API: DELETE/PUT/PATCH are not permitted.' },
+        405,
+        { Allow: 'GET, POST, OPTIONS' },
+      );
+    }
+
     const qp = url.searchParams;
     switch (subpath) {
       case '/overview':

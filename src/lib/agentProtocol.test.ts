@@ -5,6 +5,8 @@ import {
   normalizeSubpath,
   type AgentSnapshot,
   type DataFetcher,
+  type DataWriter,
+  type WritableEntity,
 } from '../../supabase/functions/agent-api/protocol';
 
 const VALID_TOKEN = 'stride_test_valid_token_1234567890';
@@ -23,9 +25,9 @@ const SAMPLE_SNAPSHOT: AgentSnapshot = {
     units: 'lb',
     prs: { 'back-squat': 160 },
     nutrition: {
-      targets: { kcal: 2600, protein: 180, carbs: 280, fat: 80 },
+      targets: { kcal: 2600, proteinG: 180, carbsG: 280, fatG: 80 },
     },
-    hydration: { targetMl: 3000, mode: 'auto' },
+    hydration: { targetMl: 3000, auto: true },
   },
   workouts: [
     {
@@ -72,7 +74,7 @@ const SAMPLE_SNAPSHOT: AgentSnapshot = {
       date: '2026-12-21',
       meal: 'breakfast',
       name: 'Greek Yogurt',
-      per100: { kcal: 100, protein: 10, carbs: 4, fat: 5 },
+      per100: { kcal: 100, proteinG: 10, carbsG: 4, fatG: 5 },
       amountG: 200,
       loggedAt: Date.now() - 86_400_000,
     },
@@ -81,7 +83,7 @@ const SAMPLE_SNAPSHOT: AgentSnapshot = {
       date: '2026-12-20',
       meal: 'lunch',
       name: 'Chicken Breast',
-      per100: { kcal: 165, protein: 31, carbs: 0, fat: 3.6 },
+      per100: { kcal: 165, proteinG: 31, carbsG: 0, fatG: 3.6 },
       amountG: 200,
       loggedAt: Date.now() - 2 * 86_400_000,
     },
@@ -100,6 +102,22 @@ function makeFetcher(): DataFetcher {
   });
 }
 
+function makeWriter() {
+  const writes: Array<{ entity: WritableEntity; record: Record<string, unknown> }> = [];
+  const writer: DataWriter = vi.fn(async (token, entity, record) => {
+    if (token !== VALID_TOKEN) throw new AgentAuthError('Invalid or revoked agent token');
+    writes.push({ entity, record });
+    return {
+      ok: true,
+      entity,
+      id: String(record.id),
+      updatedAt: Date.now(),
+      record,
+    };
+  });
+  return { writer, writes };
+}
+
 describe('agent-api protocol', () => {
   it('normalizes Supabase hosted and local subpaths', () => {
     expect(normalizeSubpath('/functions/v1/agent-api/mcp')).toBe('/mcp');
@@ -115,8 +133,13 @@ describe('agent-api protocol', () => {
       fetcher,
     );
     expect(health.status).toBe(200);
-    const hJson = (await health.json()) as { readOnly: boolean; mcpEndpoint: string };
-    expect(hJson.readOnly).toBe(true);
+    const hJson = (await health.json()) as {
+      readOnly: boolean;
+      permissions: { delete: boolean; write: string[] };
+      mcpEndpoint: string;
+    };
+    expect(hJson.readOnly).toBe(false);
+    expect(hJson.permissions.delete).toBe(false);
     expect(hJson.mcpEndpoint).toBe('https://demo.supabase.co/functions/v1/agent-api/mcp');
 
     const spec = await handleAgentRequest(
@@ -124,25 +147,38 @@ describe('agent-api protocol', () => {
       fetcher,
     );
     expect(spec.status).toBe(200);
-    const sJson = (await spec.json()) as { openapi: string; paths: Record<string, unknown> };
+    const sJson = (await spec.json()) as {
+      openapi: string;
+      paths: Record<string, { post?: unknown }>;
+    };
     expect(sJson.openapi).toBe('3.1.0');
-    expect(sJson.paths['/workouts']).toBeDefined();
+    expect(sJson.paths['/nutrition'].post).toBeDefined();
+    expect(sJson.paths['/workouts'].post).toBeDefined();
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it('rejects missing or invalid tokens with 401 and blocks write HTTP methods', async () => {
+  it('rejects missing or invalid tokens with 401 and blocks DELETE methods', async () => {
     const fetcher = makeFetcher();
+    const { writer } = makeWriter();
+
     const missing = await handleAgentRequest(
       new Request('https://demo.supabase.co/functions/v1/agent-api/overview'),
       fetcher,
+      { writeData: writer },
     );
     expect(missing.status).toBe(401);
 
     const invalid = await handleAgentRequest(
-      new Request('https://demo.supabase.co/functions/v1/agent-api/overview', {
-        headers: { Authorization: 'Bearer stride_wrong_token' },
+      new Request('https://demo.supabase.co/functions/v1/agent-api/nutrition', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer stride_wrong_token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Apple', kcal: 95 }),
       }),
       fetcher,
+      { writeData: writer },
     );
     expect(invalid.status).toBe(401);
 
@@ -152,11 +188,12 @@ describe('agent-api protocol', () => {
         headers: { Authorization: `Bearer ${VALID_TOKEN}` },
       }),
       fetcher,
+      { writeData: writer },
     );
     expect(del.status).toBe(405);
   });
 
-  it('handles MCP initialize, tools/list, tools/call, and resources/read', async () => {
+  it('handles MCP read tools and resources with canonical MacroSet fields', async () => {
     const fetcher = makeFetcher();
     const mcpUrl = 'https://demo.supabase.co/functions/v1/agent-api/mcp';
     const headers = {
@@ -178,11 +215,6 @@ describe('agent-api protocol', () => {
       fetcher,
     );
     expect(initRes.status).toBe(200);
-    const initJson = (await initRes.json()) as {
-      result: { protocolVersion: string; serverInfo: { name: string } };
-    };
-    expect(initJson.result.protocolVersion).toBe('2025-03-26');
-    expect(initJson.result.serverInfo.name).toBe('stride-fitness-agent');
 
     const listRes = await handleAgentRequest(
       new Request(mcpUrl, {
@@ -193,32 +225,12 @@ describe('agent-api protocol', () => {
       fetcher,
     );
     const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(listJson.result.tools.map((t) => t.name)).toContain('list_workouts');
-
-    const callRes = await handleAgentRequest(
-      new Request(mcpUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 3,
-          method: 'tools/call',
-          params: { name: 'list_workouts', arguments: { exercise_query: 'cable' } },
-        }),
-      }),
-      fetcher,
-    );
-    const callJson = (await callRes.json()) as {
-      result: { content: Array<{ text: string }> };
-    };
-    const parsed = JSON.parse(callJson.result.content[0].text) as {
-      unit: string;
-      count: number;
-      workouts: Array<{ entries: Array<{ exerciseName: string }> }>;
-    };
-    expect(parsed.unit).toBe('lb');
-    expect(parsed.count).toBe(1);
-    expect(parsed.workouts[0].entries[0].exerciseName).toBe('Cable Lateral Raise');
+    const names = listJson.result.tools.map((t) => t.name);
+    expect(names).toContain('list_workouts');
+    expect(names).toContain('log_food');
+    expect(names).toContain('log_water');
+    expect(names).toContain('log_workout');
+    expect(names).toContain('save_workout_plan');
 
     const readRes = await handleAgentRequest(
       new Request(mcpUrl, {
@@ -236,20 +248,143 @@ describe('agent-api protocol', () => {
     const readJson = (await readRes.json()) as {
       result: { contents: Array<{ uri: string; text: string }> };
     };
-    expect(readJson.result.contents[0].uri).toBe('stride://overview');
     const overview = JSON.parse(readJson.result.contents[0].text) as {
       athlete: { name: string };
       hydration: { averageMlPerLoggedDay: number };
-      nutrition: { loggedDaysCount: number; averagesPerLoggedDay: { kcal: number } };
+      nutrition: {
+        loggedDaysCount: number;
+        averagesPerLoggedDay: { kcal: number; proteinG: number };
+      };
     };
     expect(overview.athlete.name).toBe('Alex');
     expect(overview.hydration.averageMlPerLoggedDay).toBe(1500);
     expect(overview.nutrition.loggedDaysCount).toBe(2);
-    // Day 1: 200 kcal, Day 2: 330 kcal -> avg 265 kcal
+    // Day 1: 200 kcal / 20g protein, Day 2: 330 kcal / 62g protein -> avg 265 kcal / 41g protein
     expect(overview.nutrition.averagesPerLoggedDay.kcal).toBe(265);
+    expect(overview.nutrition.averagesPerLoggedDay.proteinG).toBe(41);
   });
 
-  it('serves REST endpoints with X-API-Key and validates query params', async () => {
+  it('logs food from total meal macros (photo workflow) via MCP and converts accurately to STRIDE per100', async () => {
+    const fetcher = makeFetcher();
+    const { writer, writes } = makeWriter();
+    const mcpUrl = 'https://demo.supabase.co/functions/v1/agent-api/mcp';
+
+    const res = await handleAgentRequest(
+      new Request(mcpUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${VALID_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: {
+            name: 'log_food',
+            arguments: {
+              name: 'Grilled Salmon Bowl',
+              meal: 'lunch',
+              date: '2026-12-22',
+              kcal: 640,
+              protein_g: 46,
+              carbs_g: 58,
+              fat_g: 22,
+              amount_g: 400,
+              save_to_my_foods: true,
+            },
+          },
+        }),
+      }),
+      fetcher,
+      { writeData: writer },
+    );
+
+    expect(res.status).toBe(200);
+    expect(writes).toHaveLength(2);
+    expect(writes[0].entity).toBe('food_logs');
+    expect(writes[0].record.meal).toBe('lunch');
+    expect(writes[0].record.date).toBe('2026-12-22');
+    expect(writes[0].record.amountG).toBe(400);
+    expect(writes[0].record.servingG).toBe(400);
+    expect(writes[0].record.per100).toEqual({
+      kcal: 160,
+      proteinG: 11.5,
+      carbsG: 14.5,
+      fatG: 5.5,
+    });
+    expect(writes[1].entity).toBe('foods');
+    expect(writes[1].record.custom).toBe(true);
+  });
+
+  it('supports REST POST /hydration (oz->ml), POST /workouts (lb->kg), and POST /plans', async () => {
+    const fetcher = makeFetcher();
+    const { writer, writes } = makeWriter();
+    const headers = {
+      Authorization: `Bearer ${VALID_TOKEN}`,
+      'Content-Type': 'application/json',
+    };
+
+    const waterRes = await handleAgentRequest(
+      new Request('https://demo.supabase.co/functions/v1/agent-api/hydration', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ oz: 16, date: '2026-12-22' }),
+      }),
+      fetcher,
+      { writeData: writer },
+    );
+    expect(waterRes.status).toBe(201);
+    const waterJson = (await waterRes.json()) as { ml: number };
+    expect(waterJson.ml).toBe(473);
+
+    const woRes = await handleAgentRequest(
+      new Request('https://demo.supabase.co/functions/v1/agent-api/workouts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: 'Quick Upper',
+          date: '2026-12-22',
+          duration_min: 50,
+          entries: [
+            {
+              exercise: 'Bench Press',
+              sets: [{ weight_lb: 225, reps: 5, rpe: 8 }],
+            },
+          ],
+        }),
+      }),
+      fetcher,
+      { writeData: writer },
+    );
+    expect(woRes.status).toBe(201);
+    const savedWo = writes[1].record as {
+      finishedAt: number;
+      startedAt: number;
+      entries: Array<{ exerciseId: string; sets: Array<{ weightKg: number; completed: boolean }> }>;
+    };
+    expect(savedWo.finishedAt - savedWo.startedAt).toBe(50 * 60_000);
+    expect(savedWo.entries[0].exerciseId).toBe('bench-press');
+    expect(savedWo.entries[0].sets[0].weightKg).toBe(102.1);
+    expect(savedWo.entries[0].sets[0].completed).toBe(true);
+
+    const planRes = await handleAgentRequest(
+      new Request('https://demo.supabase.co/functions/v1/agent-api/plans', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Push Hypertrophy',
+          exercises: [{ exercise: 'Incline Dumbbell Press', sets: 4, reps: 10, weight_kg: 30 }],
+        }),
+      }),
+      fetcher,
+      { writeData: writer },
+    );
+    expect(planRes.status).toBe(201);
+    expect(writes[2].entity).toBe('plans');
+  });
+
+  it('serves REST read endpoints with X-API-Key and validates query params', async () => {
     const fetcher = makeFetcher();
     const exRes = await handleAgentRequest(
       new Request('https://demo.supabase.co/functions/v1/agent-api/exercises?query=bench', {

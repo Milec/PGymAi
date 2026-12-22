@@ -128,7 +128,7 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
   };
 
   const handleRevoke = async (t: AgentTokenSummary) => {
-    if (!confirm(`Revoke "${t.name}" (${t.tokenPrefix}…)? Any AI agent using it will immediately lose read access.`)) {
+    if (!confirm(`Revoke "${t.name}" (${t.tokenPrefix}…)? Any AI agent using it will immediately lose access.`)) {
       return;
     }
     setError(null);
@@ -169,7 +169,7 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <IconKey size={16} className="text-[var(--cyan)]" />
-          <Tag color="var(--up)">Read-Only</Tag>
+          <Tag color="var(--up)">Read &amp; Log (No Delete)</Tag>
           <Tag color="var(--violet)">MCP + REST + SQL RPC</Tag>
         </div>
         {endpoints && (
@@ -186,10 +186,12 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
       </div>
 
       <p className="mb-4 text-[12.5px] leading-relaxed text-[var(--ink-dim)]">
-        Generate a personal read-only token so AI agents (Claude, ChatGPT, Cursor, Antigravity, or
-        custom scripts) can read your synced workouts, strength PRs, programs, plans, food journal,
-        and hydration logs. Agents can <strong className="text-[var(--ink)]">never modify or delete</strong>{' '}
-        your data, and you can revoke any token instantly.
+        Generate a personal token so AI agents (Claude, ChatGPT, Cursor, Antigravity, or custom
+        scripts) can read your synced training &amp; nutrition data — and{' '}
+        <strong className="text-[var(--ink)]">log meals, water, workouts, and plans</strong>{' '}
+        directly into STRIDE (for example from a photo of your food). Agents can{' '}
+        <strong className="text-[var(--ink)]">never delete data</strong> or change your profile, and
+        you can revoke any token instantly.
       </p>
 
       <div className="mb-4 flex flex-col gap-2 sm:flex-row">
@@ -332,13 +334,18 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
                 <div className="flex flex-col gap-3">
                   <p className="text-[12px] leading-relaxed text-[var(--ink-dim)]">
                     Connect MCP-compatible agents (Claude, Cursor, Windsurf, Antigravity, ChatGPT)
-                    over Streamable HTTP. Exposes read-only tools:{' '}
+                    over Streamable HTTP. Read tools:{' '}
                     <span className="mono text-[var(--ink)]">get_overview</span>,{' '}
                     <span className="mono text-[var(--ink)]">list_workouts</span>,{' '}
                     <span className="mono text-[var(--ink)]">get_exercise_history</span>,{' '}
                     <span className="mono text-[var(--ink)]">get_nutrition_summary</span>,{' '}
-                    <span className="mono text-[var(--ink)]">get_hydration_logs</span>, and{' '}
-                    <span className="mono text-[var(--ink)]">list_programs_and_plans</span>.
+                    <span className="mono text-[var(--ink)]">get_hydration_logs</span>,{' '}
+                    <span className="mono text-[var(--ink)]">list_programs_and_plans</span>. Write
+                    tools (no deletes): <span className="mono text-[var(--cyan)]">log_food</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">save_food</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">log_water</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">log_workout</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">save_workout_plan</span>.
                   </p>
 
                   <div>
@@ -381,7 +388,8 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
                 <div className="flex flex-col gap-3">
                   <p className="text-[12px] leading-relaxed text-[var(--ink-dim)]">
                     Clean Bearer-authenticated JSON endpoints for Custom GPT Actions, scripts, or
-                    any HTTP-capable agent. Available routes:{' '}
+                    any HTTP-capable agent.{' '}
+                    <strong className="text-[var(--ink)]">GET</strong>:{' '}
                     <span className="mono text-[var(--ink)]">/overview</span>,{' '}
                     <span className="mono text-[var(--ink)]">/profile</span>,{' '}
                     <span className="mono text-[var(--ink)]">/workouts</span>,{' '}
@@ -389,7 +397,13 @@ function AgentAccessPanelBody({ userId }: { userId: string }) {
                     <span className="mono text-[var(--ink)]">/nutrition</span>,{' '}
                     <span className="mono text-[var(--ink)]">/hydration</span>,{' '}
                     <span className="mono text-[var(--ink)]">/programs</span>,{' '}
-                    <span className="mono text-[var(--ink)]">/export</span>.
+                    <span className="mono text-[var(--ink)]">/export</span>.{' '}
+                    <strong className="text-[var(--cyan)]">POST</strong>:{' '}
+                    <span className="mono text-[var(--cyan)]">/nutrition</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">/foods</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">/hydration</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">/workouts</span>,{' '}
+                    <span className="mono text-[var(--cyan)]">/plans</span>.
                   </p>
 
                   <div>
